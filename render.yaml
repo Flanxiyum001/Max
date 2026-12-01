@@ -16,7 +16,8 @@ services:
       - key: MAX_WEB_VOICE
         value: en-IE-EmilyNeural
       # Secrets: set these in the Render dashboard, never in git.
-      # One-time custom GitHub OAuth App setup (client approves from MAX orb).
+      # Optional/legacy. Without these, MAX creates its own GitHub App in one click
+      # (manifest flow, docs/WEB_GITHUB_OAUTH.md).
       - key: MAX_GITHUB_OAUTH_CLIENT_ID
         sync: false
       - key: MAX_GITHUB_OAUTH_CLIENT_SECRET

@@ -246,10 +246,16 @@ async function boot() {
     11000
   );
   if (outcome === "failed") show(
-    "GitHub authorization returned, but MCP discovery failed. Ask MAX to connect again.",
+    "GitHub didn't finish connecting. Ask MAX to connect GitHub again.",
     10000
   );
   if (outcome === "denied") show("GitHub authorization cancelled.", 6000);
+  if (outcome === "installed") {
+    // Back from installing MAX's GitHub App: continue straight to authorization.
+    history.replaceState(null, "", "/");
+    show("GitHub App installed. Finishing the connection…", 6000);
+    authorizeApp("github");
+  }
   const mcp = new URLSearchParams(location.search).get("mcp");
   if (mcp === "connected") show(
     "App connected to MAX. Compatible MCP tools are ready. I will ask before every action.",
@@ -460,7 +466,10 @@ async function answerApproval(allow) {
 function appAuthorizationURL(service, url) {
   const item = MCP_APPS[service];
   if (!item) throw new Error("unknown_mcp_service");
-  const destination = new URL(url);
+  const destination = new URL(url, location.origin);
+  // GitHub's first-time App creation starts on MAX's own create page.
+  if (service === "github" && destination.origin === location.origin &&
+      destination.pathname === "/api/connect/github/create") return destination.href;
   const host = destination.hostname.toLowerCase();
   if (destination.protocol !== "https:" || destination.username || destination.password ||
       !item[1].some(domain => host === domain || host.endsWith("." + domain))) {
@@ -481,7 +490,7 @@ function presentConnectionAction(connection) {
   if (action !== "authorize" && !(service === "github" && action === "needs_configuration")) return false;
   pendingConnectService = service; pendingConnectAction = action;
   githubAuth.disabled = false;
-  githubAuth.textContent = action === "authorize" ? "Authorize " + MCP_APPS[service][0] : "Set up GitHub";
+  githubAuth.textContent = action === "authorize" ? (service === "github" ? "Connect GitHub" : "Authorize " + MCP_APPS[service][0]) : "Set up GitHub";
   githubAuth.classList.remove("hidden");
   githubSetup.classList.toggle("hidden", action !== "needs_configuration");
   if (action === "needs_configuration") {

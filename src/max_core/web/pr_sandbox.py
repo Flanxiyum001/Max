@@ -84,6 +84,12 @@ class GitHubPRSandbox:
         self._submitted: dict[tuple[str, int, str], float] = {}
 
     def _identity(self) -> tuple[str, str, int]:
+        refresh = getattr(self._github, "fresh_token", None)
+        if refresh is not None:
+            try:
+                refresh()  # GitHub App user tokens expire after 8 hours.
+            except Exception:
+                raise SandboxError("sandbox_github_not_connected") from None
         with self._github._lock:
             token = self._github._token
             owner = self._github._account

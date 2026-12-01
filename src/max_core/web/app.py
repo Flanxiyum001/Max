@@ -30,13 +30,18 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from max_core.activity import activity_line
-from max_core.web.github_connect import GitHubConnectionError, WebGitHubConnector
+from max_core.web.github_connect import (
+    GITHUB_MANIFEST_SCRIPT_SHA256,
+    GitHubConnectionError,
+    WebGitHubConnector,
+)
 from max_core.web.mcp_hub import API_KEY_SERVICES, MCPHubError, WebMCPHub, connection_intent
 from max_core.web.mcp_hub import CATALOG as MCP_CATALOG
+from max_core.web.mcp_vault import MCPCredentialVault
 from max_core.web.pr_sandbox import (
     GitHubPRSandbox,
     SandboxError,
@@ -328,8 +333,16 @@ def create_app(
         "1",
     }
     hear = transcriber or transcribe
-    github = github_connector if github_connector is not None else WebGitHubConnector(env)
-    hub = mcp_hub if mcp_hub is not None else WebMCPHub(env, github_connector=github)
+    if github_connector is not None:
+        github = github_connector
+        hub = mcp_hub if mcp_hub is not None else WebMCPHub(env, github_connector=github)
+    elif mcp_hub is not None:
+        hub = mcp_hub
+        github = hub.github
+    else:
+        vault = MCPCredentialVault(env)
+        github = WebGitHubConnector(env, vault=vault)
+        hub = WebMCPHub(env, github_connector=github, vault=vault)
     sandbox = sandbox_runner if sandbox_runner is not None else GitHubPRSandbox(hub.github)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -386,11 +399,19 @@ def create_app(
     @app.middleware("http")
     async def headers(request: Request, call_next: Any) -> Response:
         response: Response = await call_next(request)
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; media-src 'self' blob:; img-src 'self' data:; "
-            "style-src 'self'; script-src 'self'; connect-src 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        )
+        if request.url.path == "/api/connect/github/create":
+            # Only page allowed to post a form off-site, and only to github.com.
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'sha256-"
+                + GITHUB_MANIFEST_SCRIPT_SHA256
+                + "'; frame-ancestors 'none'; base-uri 'none'; form-action https://github.com"
+            )
+        else:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; media-src 'self' blob:; img-src 'self' data:; "
+                "style-src 'self'; script-src 'self'; connect-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=()"
@@ -555,6 +576,26 @@ def create_app(
             return RedirectResponse("/?github=failed", status_code=303)
         return RedirectResponse("/?github=connected", status_code=303)
 
+    @app.get("/api/connect/github/create", response_class=HTMLResponse)
+    def github_create(state: str = "") -> HTMLResponse:
+        # Reached only through a URL minted by the authenticated owner's start call;
+        # the one-use state gates it. The page just posts MAX's manifest to github.com.
+        try:
+            page = github.manifest_page(state)
+        except GitHubConnectionError:
+            return HTMLResponse("Link expired. Ask MAX to connect GitHub again.", 400)
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/connect/github/manifest")
+    def github_manifest(state: str = "", code: str = "") -> RedirectResponse:
+        if not state or not code:
+            return RedirectResponse("/?github=denied", status_code=303)
+        try:
+            install_url = github.finish_manifest(state, code)
+        except GitHubConnectionError:
+            return RedirectResponse("/?github=failed", status_code=303)
+        return RedirectResponse(install_url, status_code=303)
+
     @app.post("/api/connect/github/disconnect")
     def disconnect_github(request: Request) -> dict[str, bool]:
         require(request)
@@ -664,9 +705,8 @@ def create_app(
                 job.answer = f"{label} disconnected. Its MCP tools are no longer available."
             elif service == "github" and not github.configured:
                 job.answer = (
-                    "Tap Set up GitHub to register MAX's OAuth application once. "
-                    "After its settings are saved on the server, tap Authorize GitHub. "
-                    "Never paste your client secret in chat."
+                    "MAX can't find its public HTTPS address, so GitHub can't send you "
+                    "back here. On Render this is detected automatically."
                 )
                 job.connect = {"service": service, "action": "needs_configuration"}
             elif service in API_KEY_SERVICES and not hub.status()["services"][service]["connected"]:
@@ -695,7 +735,14 @@ def create_app(
                     "Approve access on the provider's authorization page. "
                     "Every remote action will still ask for your approval."
                 )
-                if service == "github":
+                if service == "github" and not github.app_created and github.can_self_register:
+                    job.answer = (
+                        "Tap Connect GitHub. The first time, GitHub asks you to create "
+                        "MAX's private GitHub App and pick which repositories it can use. "
+                        "That's all clicks, no keys. After that, connecting is one click, "
+                        "and every action still asks for your approval."
+                    )
+                elif service == "github":
                     job.answer = (
                         "I'll handle the GitHub MCP endpoint and tools. "
                         "Approve the GitHub authorization in your browser to continue. "

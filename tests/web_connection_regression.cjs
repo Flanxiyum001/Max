@@ -32,7 +32,7 @@ vm.runInContext(source.slice(source.indexOf("function clearConnectionAction()"),
   assert.equal(context.githubSetup.classList.contains("hidden"), false);
   assert.equal(context.githubCallback.textContent, "https://max.example.test/api/connect/github/callback");
   await context.refreshGithubSetup();
-  assert.equal(context.githubAuth.textContent, "Authorize GitHub");
+  assert.equal(context.githubAuth.textContent, "Connect GitHub");
   assert.equal(context.githubSetup.classList.contains("hidden"), true);
   context.clearConnectionAction();
   assert.equal(context.githubAuth.classList.contains("hidden"), true);

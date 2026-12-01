@@ -49,9 +49,9 @@ def test_all_discovered_tools_exposed_without_twenty_tool_cutoff(
     connector = WebGitHubConnector({})
     schema: dict[str, Any] = {"type": "object", "properties": {}}
 
-    async def fake_exchange(code: str, verifier: str) -> tuple[str, str]:
+    async def fake_exchange(code: str, verifier: str) -> tuple[str, str, None, None]:
         assert code and verifier
-        return ("synthetic-fixture-value", "owner")
+        return ("synthetic-fixture-value", "owner", None, None)
 
     async def fake_discover(connection: MCPConnection) -> tuple[ObservedTool, ...]:
         assert connection.endpoint == GITHUB_MCP_ENDPOINT

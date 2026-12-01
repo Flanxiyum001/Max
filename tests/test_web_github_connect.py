@@ -78,8 +78,7 @@ def test_no_oauth_app_configuration_never_fabricates_working_connection() -> Non
     job = client.post("/api/ask", json={"text": "connect to GitHub"}).json()["job"]
     result = client.get(f"/api/job/{job}").json()
     assert result["connect"] == {"service": "github", "action": "needs_configuration"}
-    assert "Tap Set up GitHub" in result["answer"]
-    assert "Never paste your client secret in chat" in result["answer"]
+    assert "public HTTPS address" in result["answer"]
     assert client.post("/api/connect/github/start").status_code == 503
     assert client.get("/api/state").json()["github"]["configured"] is False
 
@@ -112,9 +111,9 @@ def test_real_callback_consumes_one_use_state_and_discovers_tools(
     client = TestClient(app, follow_redirects=False)
     authed(client)
 
-    async def fake_exchange(_code: str, verifier: str) -> tuple[str, str]:
+    async def fake_exchange(_code: str, verifier: str) -> tuple[str, str, None, None]:
         assert verifier
-        return ("synthetic-fixture-value", "Flanxiyum001")
+        return ("synthetic-fixture-value", "Flanxiyum001", None, None)
 
     async def fake_discover(connection: MCPConnection) -> tuple[ObservedTool, ...]:
         assert connection.bearer_token == "synthetic-fixture-value"
@@ -195,3 +194,100 @@ def test_github_connection_browser_controls() -> None:
         pytest.skip("Node.js is required for browser connection checks")
     script = Path(__file__).with_name("web_connection_regression.cjs")
     subprocess.run([node, str(script)], check=True, timeout=15)
+
+
+# --- one-click GitHub App (manifest) flow -------------------------------------
+
+ONE_CLICK = {
+    "MAX_WEB_PASSCODE": CONFIG["MAX_WEB_PASSCODE"],
+    "MAX_WEB_INSECURE_COOKIE": "yes",
+    "RENDER_EXTERNAL_URL": "https://max.example.test",
+}
+
+
+class _MemVault:
+    durable = True
+
+    def __init__(self) -> None:
+        self.items: dict[str, dict] = {}
+
+    def save(self, service: str, data: dict) -> None:
+        self.items[service] = dict(data)
+
+    def load(self, service: str) -> dict | None:
+        return self.items.get(service)
+
+
+def test_public_url_alone_offers_one_click_connect_without_env_secrets() -> None:
+    connector = WebGitHubConnector(ONE_CLICK, vault=_MemVault())  # type: ignore[arg-type]
+    assert connector.configured and connector.can_self_register and not connector.app_created
+    url = connector.start()
+    parsed = urlsplit(url)
+    assert url.startswith("https://max.example.test/api/connect/github/create?")
+    state = parse_qs(parsed.query)["state"][0]
+    page = connector.manifest_page(state)
+    assert 'action="https://github.com/settings/apps/new?state=' in page
+    assert (
+        "&quot;redirect_url&quot;: &quot;https://max.example.test/api/connect/github/manifest"
+        in page
+    )
+    with pytest.raises(GitHubConnectionError):
+        connector.manifest_page("x" * 40)
+
+
+def test_manifest_conversion_stores_app_and_redirects_to_install(monkeypatch) -> None:
+    import httpx
+
+    vault = _MemVault()
+    connector = WebGitHubConnector(ONE_CLICK, vault=vault)  # type: ignore[arg-type]
+    state = parse_qs(urlsplit(connector.start()).query)["state"][0]
+    seen: list[str] = []
+
+    def fake_post(self, url, **kwargs):  # noqa: ANN001
+        seen.append(url)
+        return httpx.Response(
+            201,
+            json={
+                "client_id": "Iv23liAbCdEf123456",
+                "client_secret": "s3cr3t-value-123456",
+                "slug": "max-1a2b3c4d",
+                "pem": "-----BEGIN RSA PRIVATE KEY-----",
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    install = connector.finish_manifest(state, "manifestcode123")
+    assert seen == ["https://api.github.com/app-manifests/manifestcode123/conversions"]
+    assert install == "https://github.com/apps/max-1a2b3c4d/installations/new"
+    assert vault.items["github-app"] == {
+        "client_id": "Iv23liAbCdEf123456",
+        "client_secret": "s3cr3t-value-123456",
+        "slug": "max-1a2b3c4d",
+    }
+    # State is one-use.
+    with pytest.raises(GitHubConnectionError):
+        connector.finish_manifest(state, "manifestcode123")
+    # Next connect goes straight to GitHub authorization; a restart reloads from vault.
+    reloaded = WebGitHubConnector(ONE_CLICK, vault=vault)  # type: ignore[arg-type]
+    assert reloaded.app_created
+    query = parse_qs(urlsplit(reloaded.start()).query)
+    assert query["client_id"] == ["Iv23liAbCdEf123456"]
+    assert query["redirect_uri"] == ["https://max.example.test/api/connect/github/callback"]
+
+
+def test_create_page_only_posts_to_github_and_chat_offers_one_click() -> None:
+    connector = WebGitHubConnector(ONE_CLICK, vault=_MemVault())  # type: ignore[arg-type]
+    client = TestClient(
+        create_app(ONE_CLICK, session_factory=lambda: None, github_connector=connector)
+    )
+    assert client.get("/api/connect/github/create?state=" + "a" * 40).status_code == 400
+    authed(client)
+    job = client.post("/api/ask", json={"text": "connect to GitHub"}).json()["job"]
+    result = client.get(f"/api/job/{job}").json()
+    assert result["connect"] == {"service": "github", "action": "authorize"}
+    assert "no keys" in result["answer"]
+    url = client.post("/api/connect/github/start").json()["url"]
+    page = client.get(urlsplit(url).path + "?" + urlsplit(url).query)
+    assert page.status_code == 200
+    csp = page.headers["content-security-policy"]
+    assert "form-action https://github.com" in csp and "'unsafe-inline'" not in csp
