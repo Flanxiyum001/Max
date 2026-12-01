@@ -602,7 +602,13 @@ class AssistantSession:
                 messages = [ChatMessage(role="system", content=guidance), *messages]
         if self._magnitude:
             if len(self.registry):
-                turn = ToolLoop(gateway, self.registry, approve=approve, on_step=on_step)
+                turn = ToolLoop(
+                    gateway,
+                    self.registry,
+                    approve=approve,
+                    on_step=on_step,
+                    **self._native_kwargs(),
+                )
                 task = turn.run(messages, self._make)
             else:
                 task = self._stream_local_text(gateway, messages)
@@ -612,6 +618,7 @@ class AssistantSession:
             self.registry,
             approve=approve,
             on_step=on_step,
+            **self._native_kwargs(),
         )
         future = asyncio.run_coroutine_threadsafe(harness.run(messages, self._make), self._loop)
         report: HarnessReport = future.result(timeout=120)
@@ -629,6 +636,13 @@ class AssistantSession:
             error_code=report.error_code,
             model=report.model,
         )
+
+    def _native_kwargs(self) -> dict[str, Any]:
+        spec = self.settings.spec
+        return {
+            "native_tools": "tools" in spec.capabilities,
+            "context_tokens": spec.context_tokens,
+        }
 
     async def _stream_local_text(self, gateway: Gateway, messages: list[ChatMessage]) -> LoopResult:
         chunks: list[str] = []

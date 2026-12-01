@@ -645,8 +645,8 @@ def test_chat_message_and_tool_definition_validation() -> None:
             max_input_tokens=500,
             tools=(ToolDefinition("t1", "a"), ToolDefinition("t1", "b")),
         )
-    many_tools = tuple(ToolDefinition(f"t_{idx}", "desc") for idx in range(33))
-    with pytest.raises(ValueError, match="At most 32"):
+    many_tools = tuple(ToolDefinition(f"t_{idx}", "desc") for idx in range(65))
+    with pytest.raises(ValueError, match="At most 64"):
         request(max_input_tokens=5000, tools=many_tools)
 
 

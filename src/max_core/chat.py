@@ -25,6 +25,7 @@ from max_core.gateway import (
     InferenceDestination,
     Privacy,
 )
+from max_core.gateway.contracts import request_envelope_bytes
 from max_core.gateway_trial import TrialConfigurationError, TrialSettings
 from max_core.persona import ReplyMode, persona_message
 from max_core.tool_loop import ToolLoop, ToolStep
@@ -47,6 +48,8 @@ def request_factory(
             len(m.content.encode("utf-8")) + 32 + _IMAGE_TOKEN_ESTIMATE * len(m.images)
             for m in messages
         )
+        # Native tool calls and tool_call_ids count toward the gateway's byte check too.
+        envelope = max(envelope, request_envelope_bytes(messages))
         has_images = any(m.images for m in messages)
         return GatewayRequest(
             request_id=uuid4().hex,
@@ -143,6 +146,8 @@ async def chat(settings: TrialSettings, workspace: Path | None, options: Any = N
             registry,
             approve=_ask_approval,
             on_step=_show_step,
+            native_tools="tools" in settings.spec.capabilities,
+            context_tokens=settings.spec.context_tokens,
         )
         while True:
             if store is not None:

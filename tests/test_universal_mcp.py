@@ -178,7 +178,10 @@ def test_mcp_connect_and_dynamic_tool_call_in_same_turn(
     async def _fake_complete(self: Any, request: Any) -> GatewayResponse:
         nonlocal call_count
         call_count += 1
-        prompts_seen.append("\n".join(m.content for m in request.messages if m.role == "system"))
+        # Tools are offered in the system prompt (text protocol) or natively in request.tools.
+        offered = "\n".join(t.name for t in request.tools)
+        system_text = "\n".join(m.content for m in request.messages if m.role == "system")
+        prompts_seen.append(system_text + "\n" + offered)
         if call_count == 1:
             return GatewayResponse(
                 request_id=request.request_id,
@@ -231,7 +234,7 @@ def test_mcp_connect_and_dynamic_tool_call_in_same_turn(
             )
         assert "LIN-42" in approved.answer
         assert dispatched == [("acme.create_issue", {"title": "Fix MCP"})]
-        # Step 2 system prompt must include the newly connected mcp.acme.create_issue tool!
+        # Step 2 must offer the newly connected mcp.acme.create_issue tool!
         assert len(prompts_seen) == 3
         assert "mcp.acme.create_issue" not in prompts_seen[0]
         assert "mcp.acme.create_issue" in prompts_seen[1]

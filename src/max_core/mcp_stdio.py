@@ -33,6 +33,22 @@ _MAX_ARG_CHARS = 256
 _MAX_TOOLS = 512
 _MAX_PAGES = 16
 _DEADLINE_SECONDS = 30
+# Windows profile locations (paths, not secrets), matching the MCP SDK's default
+# inherited set. Without them npx/Node cannot find its cache or user profile and a
+# stdio server launched by the desktop app (where HOME is unset) never answers.
+_WINDOWS_ENV_KEYS = (
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMFILES",
+    "PROGRAMDATA",
+    "WINDIR",
+    "USERNAME",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+)
 
 
 class StdioBridgeError(ValueError):
@@ -120,7 +136,8 @@ def stdio_parameters(
     if not isinstance(connection, StdioMCPConnection):
         raise DiscoveryError("invalid_mcp_stdio_connection")
     source = os.environ if env_source is None else env_source
-    env = {key: source[key] for key in ENV_KEYS if key in source}
+    keys = ENV_KEYS + _WINDOWS_ENV_KEYS if os.name == "nt" else ENV_KEYS
+    env = {key: source[key] for key in keys if key in source}
     return StdioServerParameters(
         command=connection.command,
         args=list(connection.args),
