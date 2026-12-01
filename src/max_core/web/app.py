@@ -24,6 +24,7 @@ import time
 import uuid
 from _thread import LockType
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,8 @@ from max_core.web.pr_sandbox import (
 )
 
 STATIC = Path(__file__).parent / "static"
+# Repository holding the max-code-run.yml workflow (must be owned by the GitHub account).
+_DEFAULT_CODE_REPO = "Flanxiyum001/Max"
 COOKIE = "max_web"
 SESSION_SECONDS = 7 * 24 * 3600
 DEFAULT_VOICE = "en-IE-EmilyNeural"
@@ -901,7 +904,35 @@ def _default_session(
         host_tools=False,
         comms_env=options.comms_env,  # email / WhatsApp Cloud API work from the web
     )
-    return AssistantSession(TrialSettings.from_env(env), options, github_connector=github_connector)
+    session = AssistantSession(
+        TrialSettings.from_env(env), options, github_connector=github_connector
+    )
+    if env.get("MAX_WEB_CODING", "yes") != "no":
+        _register_web_coding(session, env, options.data_dir, github_connector)
+    return session
+
+
+def _register_web_coding(
+    session: Any,
+    env: Mapping[str, str],
+    data_dir: Path,
+    github_connector: WebGitHubConnector | WebMCPHub | None,
+) -> None:
+    """Scratch coding workspace; code runs only in isolated GitHub Actions VMs."""
+    from max_core.web.code_runner import GitHubCodeRunner, web_coding_tools
+
+    github = github_connector.github if isinstance(github_connector, WebMCPHub) else None
+    if github is None and isinstance(github_connector, WebGitHubConnector):
+        github = github_connector
+    runner = None
+    if github is not None:
+        try:
+            runner = GitHubCodeRunner(github, env.get("MAX_CODE_RUN_REPO", _DEFAULT_CODE_REPO))
+        except ValueError:
+            logging.getLogger(__name__).warning("MAX_CODE_RUN_REPO is invalid; code.run disabled")
+    for tool in web_coding_tools(data_dir / "code", runner):
+        if session.registry.get(tool.name) is None:
+            session.registry.register(tool)
 
 
 def main() -> int:

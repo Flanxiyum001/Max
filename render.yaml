@@ -40,6 +40,11 @@ services:
       # Tools + persona + chat history need more than 8k (prompt size is counted in bytes).
       - key: MAX_TRIAL_CONTEXT_TOKENS
         value: "32768"
+      # Coding on the web orb: a scratch workspace (code.read/write/edit/search/list) and
+      # code.run, which runs a file in an isolated GitHub Actions VM (max-code-run.yml on the
+      # default branch of this repo; the connected GitHub account must own it).
+      - key: MAX_CODE_RUN_REPO
+        value: Flanxiyum001/Max
       # Memory, reminders and notes on the web orb (sent to the cloud model).
       - key: MAX_CLOUD_PERSONAL_TOOLS
         value: "yes"
