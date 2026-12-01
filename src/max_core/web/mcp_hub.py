@@ -59,6 +59,28 @@ CATALOG: dict[str, MCPProvider] = {
     "sentry": MCPProvider("Sentry", "https://mcp.sentry.dev/mcp", ("sentry.dev", "sentry.io")),
     "figma": MCPProvider("Figma", "https://mcp.figma.com/mcp", ("figma.com",)),
     "render": MCPProvider("Render", "https://mcp.render.com/mcp", ("render.com",)),
+    # One-click OAuth (CIMD or dynamic registration), checked against each vendor's
+    # published metadata on 2026-12-02. Shared hosting domains are pinned to exact hosts.
+    "vercel": MCPProvider("Vercel", "https://mcp.vercel.com", ("vercel.com",)),
+    "supabase": MCPProvider("Supabase", "https://mcp.supabase.com/mcp", ("supabase.com",)),
+    "neon": MCPProvider("Neon", "https://mcp.neon.tech/mcp", ("neon.tech",)),
+    "netlify": MCPProvider(
+        "Netlify", "https://netlify-mcp.netlify.app/mcp", ("netlify-mcp.netlify.app",)
+    ),
+    "gitlab": MCPProvider("GitLab", "https://gitlab.com/api/v4/mcp", ("gitlab.com",)),
+    "huggingface": MCPProvider("Hugging Face", "https://huggingface.co/mcp", ("huggingface.co",)),
+    "canva": MCPProvider("Canva", "https://mcp.canva.com/mcp", ("canva.com",)),
+    "airtable": MCPProvider("Airtable", "https://mcp.airtable.com/mcp", ("airtable.com",)),
+    "clickup": MCPProvider("ClickUp", "https://mcp.clickup.com/mcp", ("clickup.com",)),
+    "todoist": MCPProvider("Todoist", "https://ai.todoist.net/mcp", ("todoist.com", "todoist.net")),
+    "monday": MCPProvider("monday.com", "https://mcp.monday.com/mcp", ("monday.com",)),
+    "webflow": MCPProvider("Webflow", "https://mcp.webflow.com/mcp", ("webflow.com",)),
+    "intercom": MCPProvider("Intercom", "https://mcp.intercom.com/mcp", ("intercom.com",)),
+    "stripe": MCPProvider("Stripe", "https://mcp.stripe.com", ("stripe.com",)),
+    "square": MCPProvider("Square", "https://mcp.squareup.com/mcp", ("squareup.com",)),
+    "paypal": MCPProvider("PayPal", "https://mcp.paypal.com/mcp", ("paypal.com",)),
+    "context7": MCPProvider("Context7", "https://mcp.context7.com/mcp", ("context7.com",)),
+    "exa": MCPProvider("Exa", "https://mcp.exa.ai/mcp", ("exa.ai",)),
 }
 # Services whose official MCP server has no OAuth: the owner creates an API key on
 # the provider's own dashboard and hands it to MAX once (stored encrypted).
@@ -68,9 +90,24 @@ API_KEY_SERVICES: dict[str, tuple[str, re.Pattern[str]]] = {
         re.compile(r"rnd_[A-Za-z0-9]{16,128}\Z"),
     ),
 }
-_SERVICE = re.compile(r"\b(github|cloudflare|railway|notion|linear|sentry|figma|render)\b", re.I)
-_CONNECT = re.compile(r"\b(connect|link|integrate|set\s*up|setup|sign\s*in|log\s*in)\b", re.I)
-_DISCONNECT = re.compile(r"\b(disconnect|unlink|revoke)\b", re.I)
+# Spoken forms that differ from the catalog key ("connect to hugging face").
+_ALIASES = {"hugging face": "huggingface", "click up": "clickup", "git lab": "gitlab"}
+_SERVICE_NAMES = "|".join(
+    r"\s+".join(re.escape(word) for word in name.split())
+    for name in sorted(("github", *CATALOG, *_ALIASES), key=len, reverse=True)
+)
+# The request must open with the verb and the service must follow it directly, so
+# app names inside ordinary requests ("write code to connect to Stripe", "set up a
+# square grid") never start a connection.
+_INTENT = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\W+)?(?:max\W+)?"
+    r"(?:(?:please|can|could|would|will|you|i|want|to|let's|lets|go|ahead|and|now)\W+){0,5}"
+    r"(?P<verb>disconnect|unlink|revoke|connect|link|integrate|set\s*up|setup|sign\s*in"
+    r"|log\s*in)\s+(?:(?:to|with|into|up|my|the|our|me|account|app|on)\s+){0,3}"
+    r"(?P<service>" + _SERVICE_NAMES + r")\b",
+    re.I,
+)
+_DISCONNECT = re.compile(r"disconnect|unlink|revoke", re.I)
 _OAUTH_STATE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
 _TOKEN_BYTES = 16_384
 _PENDING_SECONDS = 600
@@ -87,14 +124,13 @@ class MCPHubError(ValueError):
 
 def connection_intent(text: str) -> tuple[str, str] | None:
     """Only owner-authenticated user text is allowed to trigger connection setup."""
-    m = _SERVICE.search(text[:180])
+    m = _INTENT.match(text[:180])
     if not m:
         return None
-    if _DISCONNECT.search(text[:180]):
-        return "disconnect", m.group(1).lower()
-    if _CONNECT.search(text[:180]):
-        return "connect", m.group(1).lower()
-    return None
+    service = " ".join(m.group("service").lower().split())
+    service = _ALIASES.get(service, service)
+    action = "disconnect" if _DISCONNECT.fullmatch(m.group("verb")) else "connect"
+    return action, service
 
 
 def public_base_url(env: Mapping[str, str]) -> str | None:
