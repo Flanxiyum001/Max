@@ -1,0 +1,62 @@
+name: MAX code run
+
+# Runs one owner-approved script from the MAX web orb in a throwaway GitHub-hosted VM.
+# The script is untrusted: no checkout, no secrets, and a GITHUB_TOKEN with no permissions.
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: 'Script language'
+        required: true
+        type: choice
+        options:
+          - python
+          - node
+          - bash
+      script_b64:
+        description: 'Base64-encoded UTF-8 script (at most 30 KB before encoding)'
+        required: true
+        type: string
+      request_id:
+        description: 'MAX request id (hex)'
+        required: true
+        type: string
+
+run-name: 'MAX code run ${{ inputs.request_id }}'
+
+permissions: {}
+
+jobs:
+  run:
+    name: Run script (isolated, no secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Run owner-approved script
+        shell: bash
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          SCRIPT_B64: ${{ inputs.script_b64 }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -uo pipefail
+          if [[ ! "$REQUEST_ID" =~ ^[a-f0-9]{32}$ ]]; then echo "invalid request id"; exit 2; fi
+          work="$(mktemp -d)"
+          cd "$work"
+          if ! printf '%s' "$SCRIPT_B64" | base64 -d > script 2>/dev/null; then
+            echo "MAX-CODE-RUN-EXIT 2"; exit 2
+          fi
+          case "$LANGUAGE" in
+            python) cmd=(python3 -I script) ;;
+            node) cmd=(node script) ;;
+            bash) cmd=(bash script) ;;
+            *) echo "MAX-CODE-RUN-EXIT 2"; exit 2 ;;
+          esac
+          timeout 120 "${cmd[@]}" > out.txt 2>&1 < /dev/null
+          code=$?
+          head -c 20000 out.txt > out.trim
+          # Output is base64-framed so log formatting and masking cannot alter it.
+          echo "MAX-CODE-RUN-EXIT ${code}"
+          echo "MAX-CODE-RUN-BEGIN"
+          base64 -w 1000 out.trim
+          echo "MAX-CODE-RUN-END"
