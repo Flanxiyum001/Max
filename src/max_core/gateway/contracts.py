@@ -42,6 +42,9 @@ class InferenceDestination(StrEnum):
 Role = Literal["system", "user", "assistant", "tool"]
 StreamKind = Literal["start", "content_delta", "tool_proposal", "usage", "complete"]
 
+# The byte envelope bounds request size; this only caps the count. The desktop
+# assistant has ~32 built-in tools plus planning tools and reviewed MCP tools.
+MAX_REQUEST_TOOLS = 64
 _TOOL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,99}")
 
 
@@ -344,8 +347,8 @@ class GatewayRequest:
             raise ValueError("Invalid deadline")
         if any(not isinstance(x, ChatMessage) for x in self.messages):
             raise ValueError("Invalid message type")
-        if not isinstance(self.tools, tuple) or len(self.tools) > 32:
-            raise ValueError("At most 32 tool definitions are supported")
+        if not isinstance(self.tools, tuple) or len(self.tools) > MAX_REQUEST_TOOLS:
+            raise ValueError("At most 64 tool definitions are supported")
         if any(not isinstance(tool, ToolDefinition) for tool in self.tools):
             raise ValueError("Invalid tool definition")
         tool_names = [tool.name for tool in self.tools]

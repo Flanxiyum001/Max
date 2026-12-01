@@ -99,13 +99,24 @@ class TrialSettings:
 
 
 def _capabilities(env: Mapping[str, str], destination: InferenceDestination) -> frozenset[str]:
-    """MAX_TRIAL_VISION=yes marks a local model as able to read screenshots."""
+    """MAX_TRIAL_VISION=yes marks a local model as able to read screenshots.
+
+    Verified-local models also get native tool calling unless MAX_TRIAL_NATIVE_TOOLS=no.
+    """
     vision = env.get("MAX_TRIAL_VISION", "no")
     if vision not in {"yes", "no"}:
         raise TrialConfigurationError("invalid_vision_toggle")
     if vision == "yes" and destination != InferenceDestination.VERIFIED_LOCAL:
         raise TrialConfigurationError("vision_requires_local_model")
-    return frozenset({"text", "vision"} if vision == "yes" else {"text"})
+    native = env.get("MAX_TRIAL_NATIVE_TOOLS", "yes")
+    if native not in {"yes", "no"}:
+        raise TrialConfigurationError("invalid_native_tools_toggle")
+    capabilities = {"text", "vision"} if vision == "yes" else {"text"}
+    # Local servers (Ollama) parse tool calls natively and break on text-protocol
+    # calls; MAX_TRIAL_NATIVE_TOOLS=no keeps the portable text protocol instead.
+    if native == "yes" and destination == InferenceDestination.VERIFIED_LOCAL:
+        capabilities.add("tools")
+    return frozenset(capabilities)
 
 
 async def ask_once(

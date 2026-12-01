@@ -29,3 +29,6 @@ secrets/
 *.pt
 *.pth
 *.safetensors
+
+# Playwright MCP page snapshots written to the working folder
+.playwright-mcp/
