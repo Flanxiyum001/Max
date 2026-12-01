@@ -311,3 +311,43 @@ def test_key_route_requires_login(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     client = TestClient(create_app(BASE, mcp_hub=_key_hub(monkeypatch, tmp_path)))
     res = client.post("/api/connect/mcp/render/key", json={"key": "rnd_" + "b" * 30})
     assert res.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("connect to hugging face", ("connect", "huggingface")),
+        ("please connect my Supabase account", ("connect", "supabase")),
+        ("can you connect to my Vercel account?", ("connect", "vercel")),
+        ("Hey Max, please sign in to Neon", ("connect", "neon")),
+        ("disconnect click up", ("disconnect", "clickup")),
+        ("I want to connect GitLab", ("connect", "gitlab")),
+        ("revoke Stripe", ("disconnect", "stripe")),
+    ],
+)
+def test_one_click_catalog_intents(text: str, expected: tuple[str, str]) -> None:
+    assert connection_intent(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "set up a square grid in CSS",
+        "write code to connect to stripe",
+        "how do I connect Supabase to Next.js in my app",
+        "explain exa search",
+    ],
+)
+def test_app_names_inside_ordinary_requests_do_not_start_connections(text: str) -> None:
+    assert connection_intent(text) is None
+
+
+def test_shared_hosting_providers_are_pinned_to_exact_hosts() -> None:
+    from max_core.web.mcp_hub import CATALOG, _trusted_url
+
+    netlify = CATALOG["netlify"]
+    assert _trusted_url("https://netlify-mcp.netlify.app/authorize", netlify)
+    assert not _trusted_url("https://attacker.netlify.app/authorize", netlify)
+    for service, provider in CATALOG.items():
+        assert provider.endpoint.startswith("https://"), service
+        assert _trusted_url(provider.endpoint, provider), service
