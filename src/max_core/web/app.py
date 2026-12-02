@@ -463,6 +463,26 @@ def create_app(
         )
         return response
 
+    login_link = {"token": env.get("MAX_WEB_LOGIN_TOKEN", "")}
+
+    @app.get("/api/login/link")
+    def login_by_link(token: str = "") -> RedirectResponse:
+        # Desktop companion only (127.0.0.1): the Qt app generates a random token per
+        # run and opens this link; nothing else knows it. Unset on Render.
+        expected = login_link["token"]
+        if len(expected) < 32 or not hmac.compare_digest(token.encode(), expected.encode()):
+            return RedirectResponse("/", status_code=303)
+        response = RedirectResponse("/?apps=open", status_code=303)
+        response.set_cookie(
+            COOKIE,
+            make_token(),
+            max_age=SESSION_SECONDS,
+            httponly=True,
+            secure=secure_cookie,
+            samesite="lax",
+        )
+        return response
+
     @app.post("/api/logout")
     def logout() -> JSONResponse:
         response = JSONResponse({"ok": True})

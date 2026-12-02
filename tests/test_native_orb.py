@@ -475,3 +475,28 @@ def test_activity_icons_render_and_follow_tool_steps(orb) -> None:  # type: igno
     assert not window.activity_icon.pixmap().isNull()
     window._set_activity(None)
     assert not window.activity.isVisible()
+
+
+def test_connect_phrase_opens_local_apps_page(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.delenv("MAX_DATABASE_URL", raising=False)
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QApplication
+
+    from max_core.native_desktop.backend import NativeDesktopCore
+    from max_core.native_desktop.companion import DesktopCompanion
+    from max_core.native_desktop.orb_ui import OrbWindow
+
+    opened: list[str] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    app = QApplication.instance() or QApplication([])
+    companion = DesktopCompanion({"MAX_DATA_DIR": str(tmp_path)})
+    window = OrbWindow(NativeDesktopCore.from_env(), companion=companion)
+    try:
+        assert window._open_connections("connect to GitHub") is True
+        assert opened and opened[0].startswith(companion.origin + "/api/login/link?token=")
+        assert window._open_connections("what's the weather") is False
+    finally:
+        window.close()
+        app.processEvents()
