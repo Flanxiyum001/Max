@@ -500,3 +500,13 @@ def test_connect_phrase_opens_local_apps_page(monkeypatch: pytest.MonkeyPatch, t
     finally:
         window.close()
         app.processEvents()
+
+
+def test_morning_brief_and_reminders_are_announced(orb) -> None:  # type: ignore[no-untyped-def]
+    _app, window = orb
+    window._brief_running = True
+    window._on_brief("Good morning. You have one reminder today.")
+    assert window._brief_running is False
+    assert "Good morning" in window.answer.text()
+    window._announce("Reminder: call the bank")
+    assert "call the bank" in window.answer.text()

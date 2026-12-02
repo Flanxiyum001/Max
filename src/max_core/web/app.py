@@ -904,6 +904,26 @@ def create_app(
         items = sess.due_reminders() if sess is not None else []
         return {"due": [item["text"] for item in items]}
 
+    brief_lock = threading.Lock()
+
+    @app.get("/api/brief")
+    def brief(request: Request) -> dict[str, str | None]:
+        """Once-a-day morning brief while the orb is open (clock-triggered, not model)."""
+        require(request)
+        if not brief_lock.acquire(blocking=False):
+            return {"brief": None}
+        try:
+            sess = session()
+            if sess is None or not hasattr(sess, "morning_brief"):
+                return {"brief": None}
+            if any(j.status in {"running", "approval"} for j in jobs.values()):
+                return {"brief": None}
+            return {"brief": sess.morning_brief(env)}
+        except Exception:
+            return {"brief": None}
+        finally:
+            brief_lock.release()
+
     @app.post("/api/transcribe")
     async def transcribe_audio(request: Request) -> dict[str, str]:
         require(request)
