@@ -14,7 +14,11 @@ services:
       - key: MAX_DATA_DIR
         value: /tmp/max-data
       - key: MAX_WEB_VOICE
-        value: en-IE-EmilyNeural
+        value: en-US-AvaMultilingualNeural
+      - key: MAX_WEB_VOICE_RATE
+        value: "+0%"
+      - key: MAX_WEB_VOICE_PITCH
+        value: "+0Hz"
       # Secrets: set these in the Render dashboard, never in git.
       # One-time custom GitHub OAuth App setup (client approves from MAX orb).
       - key: MAX_GITHUB_OAUTH_CLIENT_ID
