@@ -14,7 +14,11 @@ services:
       - key: MAX_DATA_DIR
         value: /tmp/max-data
       - key: MAX_WEB_VOICE
-        value: en-IE-EmilyNeural
+        value: en-US-AvaMultilingualNeural
+      - key: MAX_WEB_VOICE_RATE
+        value: "+0%"
+      - key: MAX_WEB_VOICE_PITCH
+        value: "+0Hz"
       # Secrets: set these in the Render dashboard, never in git.
       # Optional/legacy. Without these, MAX creates its own GitHub App in one click
       # (manifest flow, docs/WEB_GITHUB_OAUTH.md).
