@@ -426,9 +426,15 @@ def create_app(
 
     @app.get("/static/{name}")
     def static(name: str) -> FileResponse:
-        if name not in {"orb.js", "orb.css"}:
+        types = {
+            "orb.js": None,
+            "orb.css": None,
+            "icon.svg": "image/svg+xml",
+            "manifest.webmanifest": "application/manifest+json",
+        }
+        if name not in types:
             raise HTTPException(404)
-        return FileResponse(STATIC / name)
+        return FileResponse(STATIC / name, media_type=types[name])
 
     @app.get("/static/icons/{name}.svg")
     def icon(name: str) -> FileResponse:
