@@ -463,3 +463,15 @@ def test_tv_push_to_talk_uses_owner_path_without_model(
     assert calls == ["netflix"]
     assert window.answer.text() == "TV fixture sent"
     window._voice = None
+
+
+def test_activity_icons_render_and_follow_tool_steps(orb) -> None:  # type: ignore[no-untyped-def]
+    from max_core.activity import ICONS
+    from max_core.native_desktop.orb_ui import _icon_pixmap
+
+    assert all(not _icon_pixmap(name).isNull() for name in ICONS)
+    _app, window = orb
+    window._on_step("code.run", "proposed")
+    assert not window.activity_icon.pixmap().isNull()
+    window._set_activity(None)
+    assert not window.activity.isVisible()

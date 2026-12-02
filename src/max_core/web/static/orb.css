@@ -78,9 +78,14 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
   color: #9a9a9a; font-size: clamp(14px, 1.9vw, 17px); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; opacity: 1; transition: opacity .3s ease; }
 #activity.hidden { display: flex !important; opacity: 0; pointer-events: none; }
-#activity .activity-icon { flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; border: 1.5px solid #9a9a9a; border-radius: 6px;
-  font: 600 10px/1 ui-monospace, Consolas, monospace; letter-spacing: -1px; }
+#activity .activity-icon { flex: none; width: 22px; height: 22px; background-color: #9a9a9a;
+  --icon: url("/static/icons/sparkles.svg");
+  -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
+  animation: activity-pulse 1.4s ease-in-out infinite; }
+#activity .activity-icon.alert { background-color: #ffb454; animation: none; }
+@keyframes activity-pulse { 0%, 100% { opacity: .55; transform: scale(.92); }
+  50% { opacity: 1; transform: scale(1.06); } }
+@media (prefers-reduced-motion: reduce) { #activity .activity-icon { animation: none; } }
 #activity-text { overflow: hidden; text-overflow: ellipsis; }
 
 #replay-voice { position: fixed; right: 18px; top: 56px; z-index: 4; background: #031a22;
