@@ -138,7 +138,8 @@ def test_real_callback_consumes_one_use_state_and_discovers_tools(
     assert status["tools"] == 1
     assert "synthetic-fixture-value" not in str(status)
     assert len(connector.tools_for_session()) == 1
-    assert connector.tools_for_session()[0].risk == ToolRisk.EFFECTFUL
+    # search_code is on MAX's curated read list, so it runs without a prompt.
+    assert connector.tools_for_session()[0].risk == ToolRisk.READ_ONLY
     assert (
         client.get(
             "/api/connect/github/callback", params={"state": state, "code": "replay"}
