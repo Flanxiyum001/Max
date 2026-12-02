@@ -77,3 +77,14 @@ jobs:
           Set-Location $env:RUNNER_TEMP
           & $python -m max_core.native_desktop --smoke-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install and remove the MAX app-window shortcuts
+        shell: pwsh
+        run: |
+          cmd /d /c "call install-max-app.cmd"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\MAX.lnk"
+          if (-not (Test-Path $lnk)) { Write-Error "Start menu shortcut missing"; exit 1 }
+          $args = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).Arguments
+          if ($args -notlike "--app=https://max-orb.onrender.com*") { Write-Error "bad args: $args"; exit 1 }
+          cmd /d /c "call install-max-app.cmd -Uninstall"
+          if (Test-Path $lnk) { Write-Error "shortcut not removed"; exit 1 }
