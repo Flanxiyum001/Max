@@ -261,6 +261,10 @@ async function boot() {
     show("GitHub App installed. Finishing the connection…", 6000);
     authorizeApp("github");
   }
+  if (new URLSearchParams(location.search).get("apps") === "open") {
+    history.replaceState(null, "", "/");
+    appsToggle.click();
+  }
   const mcp = new URLSearchParams(location.search).get("mcp");
   if (mcp === "connected") show(
     "App connected to MAX. Compatible MCP tools are ready. I will ask before every action.",

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import threading
 from pathlib import Path
@@ -389,10 +390,16 @@ class OrbWindow(QWidget):
     open_dashboard = Signal()
 
     def __init__(
-        self, core: NativeDesktopCore, session_factory: Any = None, voice_factory: Any = None
+        self,
+        core: NativeDesktopCore,
+        session_factory: Any = None,
+        voice_factory: Any = None,
+        companion: Any = None,
     ) -> None:
         super().__init__()
         self.core = core
+        # Local connection service (GitHub + MCP apps) shared with the chat session.
+        self.companion = companion
         self._session_factory = session_factory
         self._session: Any = None
         self._session_lock = threading.Lock()
@@ -507,7 +514,12 @@ class OrbWindow(QWidget):
                     else:
                         from max_core.assistant_session import AssistantSession
 
-                        self._session = AssistantSession.from_env(mcp_core=self.core)
+                        self._session = AssistantSession.from_env(
+                            mcp_core=self.core,
+                            github_connector=(
+                                self.companion.hub if self.companion is not None else None
+                            ),
+                        )
                 except Exception:
                     self.session_error = "local_model_not_configured"
             return self._session
@@ -806,6 +818,9 @@ class OrbWindow(QWidget):
             return
         if self._voice is not None and self._voice.is_recording:
             return
+        if self.companion is not None and self._open_connections(prompt):
+            self.input.clear()
+            return
         if prompt == "/search" or prompt.startswith("/search "):
             self.input.clear()
             session = self.ensure_session()
@@ -995,6 +1010,32 @@ class OrbWindow(QWidget):
         else:
             self.showFullScreen()
 
+    def _open_connections(self, prompt: str | None) -> bool:
+        """'connect GitHub' (or the menu) opens MAX's local connect page in the browser.
+
+        Routing is deterministic host code on the owner's own words, never the model.
+        """
+        from max_core.web.mcp_hub import connection_intent
+
+        if prompt is not None:
+            intent = connection_intent(prompt)
+            if intent is None:
+                return False
+            action, service = intent
+            if action == "disconnect":
+                self.companion.hub.disconnect(service)
+                self._show_answer(f"{service.capitalize()} disconnected.")
+                return True
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl(self.companion.connect_url()))
+        self._show_answer(
+            "I opened MAX's apps page in your browser. Tap Connect next to the app; "
+            "it stays connected on this PC and every action still asks you first."
+        )
+        return True
+
     def contextMenuEvent(self, event: Any) -> None:
         menu = QMenu(self)
         menu.setStyleSheet(
@@ -1002,12 +1043,15 @@ class OrbWindow(QWidget):
             "QMenu::item:selected { background: #0f3a48; }"
         )
         dash = menu.addAction("Open dashboard")
+        apps = menu.addAction("Connect apps…") if self.companion is not None else None
         reset = menu.addAction("New conversation")
         menu.addSeparator()
         close = menu.addAction("Close MAX")
         chosen = menu.exec(event.globalPos())
         if chosen is dash:
             self.open_dashboard.emit()
+        elif apps is not None and chosen is apps:
+            self._open_connections(None)
         elif chosen is reset and self._session is not None and not self._busy:
             self._session.reset()
             self._show_answer("New conversation.")
@@ -1044,6 +1088,8 @@ class OrbWindow(QWidget):
             except Exception:
                 pass
         self.core.close()
+        if self.companion is not None:
+            self.companion.stop()
         super().closeEvent(event)
 
 
@@ -1055,7 +1101,17 @@ def launch_orb(*, smoke_test: bool = False, tv_hotkey: bool = False) -> int:
     except NativeDesktopError as exc:
         print(f"MAX configuration error: {exc.code}", file=sys.stderr)
         return 2
-    window = OrbWindow(core)
+    companion = None
+    if not smoke_test and os.environ.get("MAX_DESKTOP_APPS", "yes").lower() not in {"no", "0"}:
+        try:
+            from max_core.native_desktop.companion import DesktopCompanion
+
+            candidate = DesktopCompanion()
+            if candidate.start():
+                companion = candidate
+        except Exception as exc:  # never block the app on the optional service
+            print(f"[MAX] App connections unavailable: {type(exc).__name__}", file=sys.stderr)
+    window = OrbWindow(core, companion=companion)
     dashboards: list[QWidget] = []
 
     def open_dashboard() -> None:

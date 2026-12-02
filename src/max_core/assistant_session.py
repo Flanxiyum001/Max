@@ -267,7 +267,11 @@ class AssistantSession:
 
     @classmethod
     def from_env(
-        cls, env: Mapping[str, str] | None = None, *, mcp_core: NativeDesktopCore | None = None
+        cls,
+        env: Mapping[str, str] | None = None,
+        *,
+        mcp_core: NativeDesktopCore | None = None,
+        github_connector: WebGitHubConnector | WebMCPHub | None = None,
     ) -> AssistantSession:
         merged = merged_environment(env)
         magnitude = merged.get("MAX_LOCAL_PROVIDER") == MAGNITUDE_PROVIDER
@@ -279,6 +283,7 @@ class AssistantSession:
                 settings.spec.model_id, {"MAX_ROUTING": "off"} if magnitude else merged
             ),
             mcp_core=mcp_core,
+            github_connector=github_connector,
             code_settings=None if magnitude else code_model_settings(merged),
         )
 

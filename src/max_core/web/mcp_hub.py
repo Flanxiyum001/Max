@@ -138,12 +138,13 @@ def public_base_url(env: Mapping[str, str]) -> str | None:
     url = (env.get("MAX_MCP_PUBLIC_URL") or env.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
     try:
         parsed = urlsplit(url)
+        loopback = parsed.scheme == "http" and parsed.hostname == "127.0.0.1"
         if (
-            parsed.scheme != "https"
+            (parsed.scheme != "https" and not loopback)
             or not parsed.hostname
             or parsed.username is not None
             or parsed.password is not None
-            or parsed.port not in (None, 443)
+            or (not loopback and parsed.port not in (None, 443))
             or parsed.path not in ("", "/")
             or parsed.query
             or parsed.fragment
