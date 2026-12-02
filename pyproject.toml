@@ -57,7 +57,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "max_core.desktop" = ["*.html", "*.css", "*.js"]
-"max_core.web" = ["static/*"]
+"max_core.web" = ["static/*", "static/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

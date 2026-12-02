@@ -17,6 +17,7 @@ import json
 import math
 import sys
 import threading
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,6 +29,7 @@ from PySide6.QtCore import (
     Qt,
     QThreadPool,
     QTimer,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -49,7 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from max_core.activity import activity_line
+from max_core.activity import ICONS, activity_icon, activity_line
 from max_core.assistant_session import default_data_dir, merged_environment
 from max_core.native_desktop.backend import (
     LocalModelReply,
@@ -88,6 +90,35 @@ def _sphere() -> list[tuple[float, float, float, float, float, float]]:
 
 
 _SPHERE = _sphere()
+
+
+_ICON_DIR = Path(__file__).resolve().parent.parent / "web" / "static" / "icons"
+_ICON_CACHE: dict[str, QPixmap] = {}
+
+
+def _icon_pixmap(name: str) -> QPixmap:
+    """Lucide activity icon tinted for the dark orb window (shared with the web orb)."""
+    if name not in ICONS:
+        name = "wrench"
+    cached = _ICON_CACHE.get(name)
+    if cached is not None:
+        return cached
+    color = "#ffb454" if name == "triangle-alert" else "#9a9a9a"
+    pix = QPixmap()
+    try:
+        svg = (_ICON_DIR / f"{name}.svg").read_text(encoding="utf-8")
+        pix.loadFromData(svg.replace("currentColor", color).encode(), "SVG")
+    except OSError:
+        pass
+    if not pix.isNull():
+        pix = pix.scaled(
+            22,
+            22,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    _ICON_CACHE[name] = pix
+    return pix
 
 
 def _sprite(rgb: tuple[int, int, int], core: float) -> QPixmap:
@@ -395,14 +426,20 @@ class OrbWindow(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         row.addStretch(1)
-        icon = QLabel(">_")
+        icon = QLabel()
         icon.setFixedSize(24, 24)
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon.setFont(QFont("Consolas", 8, QFont.Weight.DemiBold))
-        icon.setStyleSheet(
-            "color: #9a9a9a; background: transparent; border: 1.5px solid #9a9a9a;"
-            " border-radius: 6px;"
-        )
+        icon.setStyleSheet("background: transparent;")
+        self.activity_icon = icon
+        self._icon_fx = QGraphicsOpacityEffect(icon)
+        icon.setGraphicsEffect(self._icon_fx)
+        self._icon_pulse = QVariantAnimation(self)
+        self._icon_pulse.setStartValue(0.5)
+        self._icon_pulse.setKeyValueAt(0.5, 1.0)
+        self._icon_pulse.setEndValue(0.5)
+        self._icon_pulse.setDuration(1400)
+        self._icon_pulse.setLoopCount(-1)
+        self._icon_pulse.valueChanged.connect(lambda v: self._icon_fx.setOpacity(float(v)))
         self.activity_text = QLabel("")
         self.activity_text.setFont(QFont("Segoe UI", 12))
         self.activity_text.setStyleSheet("color: #9a9a9a; background: transparent;")
@@ -488,11 +525,18 @@ class OrbWindow(QWidget):
             self._show_answer("Reminder: " + " · ".join(item["text"] for item in due))
             QApplication.beep()
 
-    def _set_activity(self, text: str | None) -> None:
+    def _set_activity(self, text: str | None, icon: str = "sparkles") -> None:
         if text:
             self.activity_text.setText(text)
+            self.activity_icon.setPixmap(_icon_pixmap(icon))
+            if icon == "triangle-alert":
+                self._icon_pulse.stop()
+                self._icon_fx.setOpacity(1.0)
+            elif self._icon_pulse.state() != QVariantAnimation.State.Running:
+                self._icon_pulse.start()
             self.activity.show()
         else:
+            self._icon_pulse.stop()
             self.activity.hide()
 
     def _on_step(self, tool: str, status: str) -> None:
@@ -500,7 +544,7 @@ class OrbWindow(QWidget):
             return
         line = activity_line(tool, status)
         if line is not None:
-            self._set_activity(line)
+            self._set_activity(line, activity_icon(tool, status))
 
     def _on_approval(self, tool: str, arguments: dict, request: _Approval) -> None:
         if self._closing:
@@ -674,7 +718,7 @@ class OrbWindow(QWidget):
             self._voice_turn = not background_tv
             self.orb.set_state(THINKING)
             self._show_answer(None)
-            self._set_activity("Transcribing")
+            self._set_activity("Transcribing", "mic")
             self._start_job(
                 _Ask(
                     self,

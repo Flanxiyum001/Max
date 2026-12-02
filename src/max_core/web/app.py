@@ -33,7 +33,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from max_core.activity import activity_line
+from max_core.activity import ICONS, activity_icon, activity_line
 from max_core.web.github_connect import (
     GITHUB_MANIFEST_SCRIPT_SHA256,
     GitHubConnectionError,
@@ -97,6 +97,7 @@ class Job:
     sandbox_run: SandboxRun | None = None
     steps: list[str] = field(default_factory=list)
     activity: str | None = None  # display-safe "what MAX is doing" line
+    activity_icon: str | None = None  # Lucide icon name for that line
     _event: threading.Event = field(default_factory=threading.Event)
     _allowed: bool = False
     _approval_lock: LockType = field(default_factory=threading.Lock)
@@ -108,6 +109,7 @@ def _record_step(job: Job, tool: str, status: str) -> None:
     line = activity_line(tool, status)
     if line is not None:
         job.activity = line
+        job.activity_icon = activity_icon(tool, status)
 
 
 class RateLimiter:
@@ -427,6 +429,12 @@ def create_app(
         if name not in {"orb.js", "orb.css"}:
             raise HTTPException(404)
         return FileResponse(STATIC / name)
+
+    @app.get("/static/icons/{name}.svg")
+    def icon(name: str) -> FileResponse:
+        if name not in ICONS:
+            raise HTTPException(404)
+        return FileResponse(STATIC / "icons" / f"{name}.svg", media_type="image/svg+xml")
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
@@ -824,6 +832,7 @@ def create_app(
             "sandbox": dataclasses.asdict(job.sandbox_run) if job.sandbox_run else None,
             "steps": job.steps[-6:],
             "activity": job.activity,
+            "activity_icon": job.activity_icon,
         }
 
     @app.get("/api/sandbox/run/{job_id}")

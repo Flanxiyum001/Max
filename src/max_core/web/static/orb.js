@@ -163,8 +163,13 @@ requestAnimationFrame(frame);
 // ---------------------------------------------------------------- ui helpers
 // "What MAX is doing" line under the orb (tool activity), like an agent status row.
 const activityEl = $("activity"), activityText = $("activity-text");
-function setActivity(text) {
+const activityIcon = $("activity-icon");
+const ICON_NAME = /^[a-z0-9-]{1,32}$/;
+function setActivity(text, icon) {
   if (!text) { activityEl.classList.add("hidden"); return; }
+  const name = ICON_NAME.test(icon || "") ? icon : "sparkles";
+  activityIcon.style.setProperty("--icon", `url("/static/icons/${name}.svg")`);
+  activityIcon.classList.toggle("alert", name === "triangle-alert");
   activityText.textContent = text; activityEl.classList.remove("hidden");
 }
 function show(text, ms) {
@@ -273,7 +278,7 @@ async function boot() {
   if (job && !busy) {
     stopWake();
     rememberJob(job);
-    busy = true; pendingJob = job; setState("thinking"); setActivity("Reconnecting to MAX");
+    busy = true; pendingJob = job; setState("thinking"); setActivity("Reconnecting to MAX", "sparkles");
     await pollJob(job, false);
   }
 }
@@ -392,7 +397,7 @@ async function pollJob(job, spoken) {
       choices.classList.add("hidden");
       approvalShown = false; activeApprovalId = null;
       if (j.status === "running") {
-        setActivity(j.activity || "Thinking");
+        setActivity(j.activity || "Thinking", j.activity ? j.activity_icon : "sparkles");
         continue;
       }
       busy = false; pendingJob = null; rememberJob(null); setActivity(null);
@@ -949,7 +954,7 @@ async function say(text, { follow = false } = {}) {
   resetVoiceTranscript(); lastVoiceText = text;
   if (typeof replayBtn !== "undefined") replayBtn.classList.remove("hidden");
   if (typeof transcriptBtn !== "undefined") transcriptBtn.classList.remove("hidden");
-  renderCaption(); setState("speaking"); setActivity("Preparing voice");
+  renderCaption(); setState("speaking"); setActivity("Preparing voice", "volume-2");
   const chunks = speechChunks(text);
   const localVoice = pickVoice(true);
   let complete = true, serverFailed = false;
