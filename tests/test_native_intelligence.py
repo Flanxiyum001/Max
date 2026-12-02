@@ -8,7 +8,13 @@ import pytest
 
 pytest.importorskip("torch")
 
-from max_core.native_intelligence.runtime import ByteTransformer, Config, load, sample, train  # noqa: E402
+from max_core.native_intelligence.runtime import (  # noqa: E402
+    ByteTransformer,
+    Config,
+    load,
+    sample,
+    train,
+)
 
 
 def test_original_model_trains_and_samples_offline(tmp_path: Path) -> None:

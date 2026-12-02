@@ -1,0 +1,16 @@
+# Keeps the MAX web orb on Render's free plan awake. Render stops a free service after
+# 15 idle minutes; the restart costs ~30s and wipes MAX's in-memory state.
+# Note: an always-on free service uses ~744 of the workspace's 750 free hours a month.
+name: max-keepalive
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping the health check
+        run: curl -fsS --max-time 90 --retry 2 https://max-orb.onrender.com/healthz -o /dev/null

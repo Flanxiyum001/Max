@@ -633,12 +633,18 @@ class WebGitHubConnector:
                         "GitHub MCP: "
                         + GITHUB_TOOL_GUIDANCE[entry.observation.name]
                         + (
-                            " (read; requires approval)"
+                            " (read; runs without asking)"
                             if entry.observation.name in GITHUB_READS
                             else " (write; requires approval)"
                         )
                     ),
-                    risk=ToolRisk.EFFECTFUL,
+                    # Reads come from MAX's own curated GITHUB_READS list, never the
+                    # server's readOnlyHint, so they can run without a prompt.
+                    risk=(
+                        ToolRisk.READ_ONLY
+                        if entry.observation.name in GITHUB_READS
+                        else ToolRisk.EFFECTFUL
+                    ),
                     params=entry.params,
                     handler=handler,
                     argument_validator=validate,

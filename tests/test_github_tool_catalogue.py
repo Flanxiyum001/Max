@@ -67,7 +67,11 @@ def test_all_discovered_tools_exposed_without_twenty_tool_cutoff(
     assert connector.finish(state, "fixture-code") == "owner"
     tools = connector.tools_for_session()
     assert {tool.name for tool in tools} == {"mcp.github." + name for name in GITHUB_TOOLS}
-    assert all(tool.risk == ToolRisk.EFFECTFUL for tool in tools)
+    for tool in tools:
+        name = tool.name.removeprefix("mcp.github.")
+        expected = ToolRisk.READ_ONLY if name in GITHUB_READS else ToolRisk.EFFECTFUL
+        assert tool.risk == expected, name
+    assert any(tool.risk == ToolRisk.EFFECTFUL for tool in tools)
     assert connector.status()["unavailable_tools"] == []
     connector.disconnect()
     assert not connector.tools_for_session()
