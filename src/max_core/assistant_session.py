@@ -62,6 +62,45 @@ def merged_environment(
     return merged
 
 
+def code_model_settings(env: Mapping[str, str]) -> TrialSettings | None:
+    """Coding-turn model from ``MAX_CODE_ENDPOINT`` + ``MAX_CODE_MODEL``.
+
+    Defaults suit a local Ollama (no key, no cost). Any invalid value disables the
+    split so MAX keeps working on the main model instead of failing to start.
+    """
+    endpoint = env.get("MAX_CODE_ENDPOINT", "").strip()
+    model = env.get("MAX_CODE_MODEL", "").strip()
+    if not endpoint or not model:
+        return None
+    local = endpoint.startswith(("http://127.0.0.1", "http://localhost"))
+    sub = dict(env)
+    sub.update(
+        {
+            "MAX_TRIAL_ENDPOINT": endpoint,
+            "MAX_TRIAL_MODEL": model,
+            "MAX_TRIAL_API_KEY": env.get("MAX_CODE_API_KEY", ""),
+            "MAX_TRIAL_DIALECT": "openai_chat",
+            "MAX_TRIAL_CONTEXT_TOKENS": env.get("MAX_CODE_CONTEXT_TOKENS", "16384"),
+            "MAX_TRIAL_MAX_COST_USD": "0",
+            "MAX_TRIAL_INPUT_USD_PER_MILLION": "0",
+            "MAX_TRIAL_OUTPUT_USD_PER_MILLION": "0",
+        }
+    )
+    if local:
+        sub.update(
+            {
+                "MAX_TRIAL_DESTINATION": "verified_local",
+                "MAX_TRIAL_ENDPOINT_LOCAL": "yes",
+                "MAX_TRIAL_LOCAL_EGRESS_REVIEWED": "yes",
+            }
+        )
+    try:
+        return TrialSettings.from_env(sub)
+    except Exception:
+        log.warning("MAX_CODE_ENDPOINT/MAX_CODE_MODEL ignored: invalid configuration")
+        return None
+
+
 def default_data_dir(env: Mapping[str, str]) -> Path:
     if env.get("MAX_DATA_DIR"):
         return Path(env["MAX_DATA_DIR"]).expanduser()
@@ -124,8 +163,12 @@ class AssistantSession:
         routes: Mapping[TaskKind, str] | None = None,
         mcp_core: NativeDesktopCore | None = None,
         github_connector: WebGitHubConnector | WebMCPHub | None = None,
+        code_settings: TrialSettings | None = None,
     ) -> None:
         self.settings = settings
+        # Optional second model for coding turns (e.g. local Ollama Qwen) while
+        # everything else uses ``settings`` (e.g. FreeLLMAPI).
+        self.code_settings = code_settings
         base = settings.spec.model_id
         self.routes: dict[TaskKind, str] = dict(routes or route_table(base, {}))
         self.options = options
@@ -236,6 +279,7 @@ class AssistantSession:
                 settings.spec.model_id, {"MAX_ROUTING": "off"} if magnitude else merged
             ),
             mcp_core=mcp_core,
+            code_settings=None if magnitude else code_model_settings(merged),
         )
 
     @staticmethod
@@ -519,9 +563,12 @@ class AssistantSession:
             self.history.append(ChatMessage("user", text))
             messages = self._system() + self.history[-MAX_HISTORY:]
             base = self.settings.spec.model_id
-            candidates = [self.routes.get(kind, base)]
-            if candidates[0] != base:
-                candidates.append(base)  # e.g. unknown auto profile -> plain base model
+            plan: list[tuple[TrialSettings, str]] = []
+            if kind == "code" and self.code_settings is not None:
+                plan.append((self.code_settings, self.code_settings.spec.model_id))
+            plan.append((self.settings, self.routes.get(kind, base)))
+            if plan[-1][1] != base:
+                plan.append((self.settings, base))  # e.g. unknown auto profile -> base model
             user_on_step = on_step
 
             def _mcp_aware_on_step(step: ToolStep) -> None:
@@ -534,8 +581,10 @@ class AssistantSession:
                     user_on_step(step)
 
             try:
-                for model in candidates:
-                    result = self._run(model, messages, approve, _mcp_aware_on_step)
+                for chosen, model in plan:
+                    result = self._run(
+                        model, messages, approve, _mcp_aware_on_step, settings=chosen
+                    )
                     result.model = model
                     if result.stopped_reason != "model_failed":
                         break
@@ -588,8 +637,10 @@ class AssistantSession:
         messages: list[ChatMessage],
         approve: ApproveFn | None,
         on_step: Callable[[ToolStep], None] | None,
+        *,
+        settings: TrialSettings | None = None,
     ) -> LoopResult:
-        spec = dataclasses.replace(self.settings.spec, model_id=model)
+        spec = dataclasses.replace((settings or self.settings).spec, model_id=model)
         gateway = Gateway((spec,), HTTPAdapter(self._client))
         ledger = getattr(self, "evolution", None)
         if ledger is not None:

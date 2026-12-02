@@ -97,3 +97,62 @@ def test_session_failure_carries_sanitized_code(tmp_path: Path) -> None:
         assert r.stopped_reason == "model_failed" and r.error_code == "auth_failure"
     finally:
         s.close()
+
+
+def _hybrid(tmp_path: Path, handler):  # type: ignore[no-untyped-def]
+    from max_core.assistant_session import code_model_settings
+
+    env = dict(CLOUD_ENV, MAX_TRIAL_MODEL="auto")
+    code = code_model_settings(
+        {
+            **env,
+            "MAX_CODE_ENDPOINT": "http://127.0.0.1:11434/v1/chat/completions",
+            "MAX_CODE_MODEL": "qwen3:8b",
+        }
+    )
+    assert code is not None and code.spec.model_id == "qwen3:8b"
+    return AssistantSession(
+        TrialSettings.from_env(env),
+        SessionOptions(tmp_path, None, False, False, False),
+        transport=httpx.MockTransport(handler),
+        routes=route_table("auto", {}),
+        code_settings=code,
+    )
+
+
+def test_coding_turns_go_to_local_ollama_and_chat_stays_on_main(tmp_path: Path) -> None:
+    hosts: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = json.loads(request.content)["model"]
+        hosts.append((request.url.host, model))
+        return _ok(model, "ok")
+
+    s = _hybrid(tmp_path, handler)
+    try:
+        assert s.ask("debug this python script").model == "qwen3:8b"
+        assert s.ask("tell me a story about a fox in the snow").model == "auto"
+    finally:
+        s.close()
+    assert hosts[0] == ("127.0.0.1", "qwen3:8b")
+    assert hosts[1][0] != "127.0.0.1"
+
+
+def test_coding_falls_back_to_main_model_when_ollama_is_down(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "127.0.0.1":
+            raise httpx.ConnectError("ollama not running")
+        return _ok("x", "cloud answer")
+
+    s = _hybrid(tmp_path, handler)
+    try:
+        r = s.ask("fix this javascript bug")
+        assert r.answer == "cloud answer" and r.model == "auto:smart"
+    finally:
+        s.close()
+
+
+def test_code_model_is_off_without_both_settings() -> None:
+    from max_core.assistant_session import code_model_settings
+
+    assert code_model_settings({"MAX_CODE_MODEL": "qwen3:8b"}) is None
