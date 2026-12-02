@@ -10,7 +10,35 @@ When the owner says or types **"MAX, connect to GitHub"**, MAX:
 
 The owner never enters a PAT or MCP server URL in MAX. No OAuth token, client secret or authorization code is returned in the web API response or shown to the language model.
 
-## One-time application setup (operator)
+## One-click setup (default): GitHub App manifest flow
+
+Claude and ChatGPT connect to GitHub in one click because their vendor registered
+a GitHub app once and keeps its secret on their servers. GitHub has no dynamic
+client registration, so MAX does the same thing for itself through GitHub's
+[App manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest):
+
+1. The first time the owner says "connect GitHub" and taps **Connect GitHub**, MAX
+   opens `/api/connect/github/create`, a page that posts MAX's manifest to
+   `github.com/settings/apps/new`. The page is gated by a one-use state that only
+   the logged-in owner can mint, and its CSP allows forms to post only to github.com.
+2. The owner clicks **Create GitHub App** on github.com. GitHub redirects to
+   `/api/connect/github/manifest?code=…`, and MAX converts the one-use code at
+   `POST /app-manifests/{code}/conversions`. MAX keeps the client ID, client secret and
+   slug in the encrypted MCP vault. It discards the private key and webhook secret.
+3. MAX redirects to the app's install page. The owner chooses the repositories it can use.
+4. GitHub returns to `/?github=installed`. The orb immediately starts the normal
+   state+PKCE authorization, and MAX connects to GitHub's MCP server with the
+   user-to-server token. Those tokens expire after 8 hours and are refreshed automatically.
+
+After that, connecting again is a single click. The owner never copies an ID or secret.
+This requires only a public HTTPS URL, which Render provides as `RENDER_EXTERNAL_URL`.
+
+**Durability caveat:** the vault is durable only with `MAX_DATABASE_URL` /
+`MAX_MCP_VAULT_DATABASE_URL`. On Render's free plan without a database, a restart
+forgets the app credentials. The next connect then creates another `MAX-xxxx` app;
+old ones can be deleted at github.com/settings/apps.
+
+## Legacy: manual OAuth app (operator)
 
 GitHub's official remote MCP server does **not** currently support Dynamic Client Registration for arbitrary third-party OAuth clients. MAX therefore needs its own OAuth application identity to perform browser authorization. This *cannot* be created by a chat prompt or silently borrowed from ChatGPT, and it is not a requirement the end user can approve away.
 

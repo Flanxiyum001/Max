@@ -22,7 +22,7 @@
 <button id="github-auth" class="hidden" type="button">Authorize app</button>
 <section id="github-setup" class="hidden" aria-label="GitHub authorization setup">
   <div class="connections-heading"><strong>Connect GitHub to MAX</strong><button id="github-close-setup" type="button" aria-label="Close setup">×</button></div>
-  <p>GitHub requires your own OAuth application before MAX can request authorization.</p>
+  <p>MAX normally creates its own GitHub App in one click. This manual setup is only needed when MAX has no public HTTPS address.</p>
   <ol>
     <li><a href="https://github.com/settings/applications/new" target="_blank" rel="noopener noreferrer">Register a GitHub OAuth app</a> named MAX. Use this callback URL:<code id="github-callback"></code></li>
     <li>In <a href="https://dashboard.render.com/" target="_blank" rel="noopener noreferrer">Render Environment settings</a>, set these three keys:

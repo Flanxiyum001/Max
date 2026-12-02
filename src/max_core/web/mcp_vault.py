@@ -20,7 +20,17 @@ from sqlalchemy import Column, MetaData, String, Table, create_engine, delete, s
 from sqlalchemy.engine import Engine
 
 _ALLOWED = frozenset(
-    {"github", "cloudflare", "railway", "notion", "linear", "sentry", "figma", "render"}
+    {
+        "github",
+        "github-app",
+        "cloudflare",
+        "railway",
+        "notion",
+        "linear",
+        "sentry",
+        "figma",
+        "render",
+    }
 )
 _METADATA = MetaData()
 _CREDENTIALS = Table(
