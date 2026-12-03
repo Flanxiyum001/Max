@@ -22,7 +22,7 @@ class RunKey(Protocol):
 
 class _WinRunKey:
     def __init__(self) -> None:
-        import winreg  # type: ignore[import-not-found]
+        import winreg
 
         self._winreg = winreg
 
