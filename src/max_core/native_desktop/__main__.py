@@ -8,6 +8,19 @@ import sys
 
 def main() -> int:
     args = sys.argv[1:]
+    # --home=<folder>: run from MAX's folder (where .env lives). Used by
+    # start-with-Windows, which otherwise starts in an arbitrary folder.
+    homes = [a for a in args if a.startswith("--home=")]
+    args = [a for a in args if not a.startswith("--home=")]
+    if len(homes) > 1:
+        print("[MAX] --home given more than once.", file=sys.stderr)
+        return 2
+    if homes:
+        home = homes[0].removeprefix("--home=")
+        if not os.path.isdir(home):
+            print("[MAX] --home folder does not exist.", file=sys.stderr)
+            return 2
+        os.chdir(home)
     if args[:1] == ["--pair-tv"]:
         from max_core.assistant_session import default_data_dir, merged_environment
         from max_core.tv_remote import pair_main

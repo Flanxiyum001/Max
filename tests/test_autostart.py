@@ -27,7 +27,8 @@ def test_toggle_writes_and_removes_run_value() -> None:
     assert not autostart.is_enabled(key)
     assert autostart.set_enabled(True, key, executable=r"C:\Py\python.exe")
     assert autostart.is_enabled(key)
-    assert key.value is not None and key.value.endswith("-m max_core.native_desktop --background")
+    assert key.value is not None and "-m max_core.native_desktop --background" in key.value
+    assert '"--home=' in key.value
     assert autostart.set_enabled(False, key)
     assert not autostart.is_enabled(key)
 
@@ -49,3 +50,20 @@ def test_unsupported_platform_does_nothing(monkeypatch) -> None:  # type: ignore
     monkeypatch.setattr(autostart.sys, "platform", "linux")
     assert autostart.set_enabled(True) is False
     assert autostart.is_enabled() is False
+
+
+def test_home_flag_switches_folder(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import os
+    import sys
+
+    from max_core.native_desktop import __main__ as entry
+
+    start = os.getcwd()
+    try:
+        monkeypatch.setattr(sys, "argv", ["x", f"--home={tmp_path / 'missing'}"])
+        assert entry.main() == 2
+        monkeypatch.setattr(sys, "argv", ["x", f"--home={tmp_path}", "--bogus"])
+        assert entry.main() == 2  # still validates the remaining flags
+        assert os.path.samefile(os.getcwd(), tmp_path)
+    finally:
+        os.chdir(start)
