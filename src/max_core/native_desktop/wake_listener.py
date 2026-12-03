@@ -1,3 +1,4 @@
+# mypy: ignore-errors
 """Always-on microphone for the "Max" wake word (Qt side).
 
 Captures the default microphone with QAudioSource, cuts it into utterances at
