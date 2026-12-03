@@ -205,12 +205,13 @@ def test_stateful_stdio_keeps_one_server_and_preserves_approval_gate(
 
 
 def test_stdio_parameters_handles_windows_env_case(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("max_core.mcp_stdio.os.name", "nt")
     conn = StdioMCPConnection("fixture", str(Path(sys.executable).resolve()), ())
-    params = stdio_parameters(
-        conn,
-        env_source={"Path": "C:\\bin", "SystemRoot": "C:\\Windows", "SECRET": "nope"},
-    )
+    with monkeypatch.context() as patched:
+        patched.setattr("max_core.mcp_stdio.os.name", "nt")
+        params = stdio_parameters(
+            conn,
+            env_source={"Path": "C:\\bin", "SystemRoot": "C:\\Windows", "SECRET": "nope"},
+        )
     assert params.env == {"PATH": "C:\\bin", "SYSTEMROOT": "C:\\Windows"}
 
 
