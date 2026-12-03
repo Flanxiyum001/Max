@@ -550,6 +550,41 @@ def test_without_tray_close_still_exits(monkeypatch: pytest.MonkeyPatch) -> None
     assert session.closed
 
 
+def test_second_launch_hands_over_to_running_max(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtNetwork import QLocalServer
+    from PySide6.QtWidgets import QApplication
+
+    from max_core.native_desktop import orb_ui
+
+    app = QApplication.instance() or QApplication([])
+    name = "max-orb-test-handover"
+    assert orb_ui._hand_over_to_running_max(name) is False  # nothing running yet
+    server = QLocalServer()
+    QLocalServer.removeServer(name)
+    assert server.listen(name)
+    seen: list[bool] = []
+    server.newConnection.connect(lambda: seen.append(True))
+    assert orb_ui._hand_over_to_running_max(name) is True
+    for _ in range(50):
+        app.processEvents()
+        if seen:
+            break
+    assert seen
+    server.close()
+
+
+def test_connect_request_explains_why_apps_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession()
+    app, window = _orb_with(monkeypatch, session)
+    window.companion_error = "App connections are off: port 8765 is in use by another program."
+    window.input.setText("connect github")
+    window.send()
+    assert "port 8765" in window.answer.text()
+    assert session.decisions == []  # never sent to the model
+
+
 def test_qwen_settings_in_dotenv_reach_the_voice_worker(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:  # type: ignore[no-untyped-def]
