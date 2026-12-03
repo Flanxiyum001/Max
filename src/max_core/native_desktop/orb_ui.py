@@ -389,6 +389,14 @@ _ERRORS = {
 }
 
 
+QWEN_VOICE_KEYS = (
+    "MAX_LOCAL_TTS",
+    "MAX_QWEN_MODEL_DIR",
+    "MAX_QWEN_REFERENCE_WAV",
+    "MAX_QWEN_REFERENCE_TEXT_FILE",
+)
+
+
 class OrbWindow(QWidget):
     open_dashboard = Signal()
     brief_ready = Signal(str)
@@ -734,6 +742,12 @@ class OrbWindow(QWidget):
             stt = desktop_stt_from_environment(config, env=env)
         if local_profile or env.get("MAX_LOCAL_TTS") == "qwen":
             from max_core.voice.local_runtime import LocalNeuralTTS
+
+            # The Qwen loader and its speech worker read the process environment,
+            # so settings that only live in .env must be exported to it.
+            for key in QWEN_VOICE_KEYS:
+                if env.get(key):
+                    os.environ.setdefault(key, env[key])
 
             preference = VoicePreference(
                 presentation=config.voice_presentation,
