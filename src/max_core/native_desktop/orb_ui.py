@@ -432,6 +432,7 @@ class OrbWindow(QWidget):
         # With a tray icon, closing the window only hides it; MAX keeps running
         # so reminders still reach the owner. quit_max() really exits.
         self.tray: QSystemTrayIcon | None = None
+        self._wake: Any = None  # hands-free "Max" listener, when available
         self._quitting = False
         self._told_about_tray = False
         self._state_timer = QTimer(self)
@@ -591,6 +592,73 @@ class OrbWindow(QWidget):
         else:
             self._state_timer.start(6000)
 
+    # --- wake word ------------------------------------------------------------
+    def start_wake_listener(self) -> bool:
+        """Listen for "Max" on this PC's microphone (local speech model only)."""
+        from max_core.assistant_session import _owner_title
+        from max_core.native_desktop.wake_listener import make_listener
+
+        env = merged_environment()
+        self._owner_word = _owner_title(env)
+        if self._wake is None:
+            self._wake = make_listener(
+                self._wake_muted, env.get("MAX_WAKE_MODEL", "base.en").strip(), self
+            )
+            if self._wake is None:
+                return False
+            self._wake.heard.connect(self._on_wake_event)
+        return bool(self._wake.start())
+
+    def stop_wake_listener(self) -> None:
+        if self._wake is not None:
+            self._wake.stop()
+
+    def _wake_muted(self) -> bool:
+        return (
+            self._closing
+            or self._busy
+            or self._pending_approval is not None
+            or self._is_speaking()
+            or self._speak_poll.isActive()
+            or (self._voice is not None and self._voice.is_recording)
+        )
+
+    def _on_wake_event(self, kind: str, text: str) -> None:
+        if self._closing or self._busy or self._pending_approval is not None:
+            return
+        title = getattr(self, "_owner_word", "boss")
+        if kind == "wake":
+            if self.tray is not None and not self.isVisible():
+                self.show_from_tray()
+            if text:
+                self._run_voice_command(text)
+                return
+            self.orb.set_state(LISTENING)
+            self._show_answer(f"Yes, {title}?")
+            self._hide_timer.stop()
+            if self.ensure_voice() is not None and self._speak(f"Yes, {title}?"):
+                self._speak_poll.start()
+            self._wake.listen_for_command()
+        elif kind == "command":
+            if text:
+                self._run_voice_command(text)
+            else:
+                self._show_answer(f"Sorry, {title}, I didn't catch that.")
+                self._idle_after_reply()
+        elif kind == "timeout":
+            self._show_answer(None)
+            self.orb.set_state(IDLE)
+
+    def _run_voice_command(self, text: str) -> None:
+        """A hands-free request: answered aloud, like a Space turn."""
+        self.ensure_voice()
+        self._speech_cursor.clear()
+        self._busy = True
+        self._voice_turn = True
+        self.orb.set_state(THINKING)
+        self._show_answer(f"“{text[:300]}”")
+        self._start_job(_Ask(self, "", transcribe=lambda: text))
+
     # --- system tray ---------------------------------------------------------
     def enable_tray(self) -> bool:
         """Add the tray icon. Returns False where the desktop has no tray."""
@@ -612,6 +680,14 @@ class OrbWindow(QWidget):
             start.setChecked(autostart.is_enabled())
             start.toggled.connect(lambda on: start.setChecked(autostart.set_enabled(on) and on))
             menu.addAction(start)
+        if self._wake is not None:
+            listen = QAction("Listen for “Max”", menu)
+            listen.setCheckable(True)
+            listen.setChecked(bool(self._wake.enabled))
+            listen.toggled.connect(
+                lambda on: self.start_wake_listener() if on else self.stop_wake_listener()
+            )
+            menu.addAction(listen)
         menu.addSeparator()
         menu.addAction("Quit MAX", self.quit_max)
         tray.setContextMenu(menu)
@@ -767,6 +843,11 @@ class OrbWindow(QWidget):
         return self._voice is not None and bool(self._voice.is_speaking)
 
     def _speak(self, text: str) -> bool:
+        from max_core.voice.speakable import speakable
+
+        text = speakable(text)
+        if not text:
+            return False
         self._speech_cursor.begin(text[:1500])
         return self._play_current_chunk()
 
@@ -822,6 +903,17 @@ class OrbWindow(QWidget):
     def toggle_listening(self, *, background_tv: bool = False) -> None:
         """Space: start listening, Space again: stop and answer."""
         if self._closing:
+            return
+        voice_busy = self._voice is not None and self._voice.is_recording
+        if self._wake is not None and self._wake.enabled and not background_tv and not voice_busy:
+            # Hands-free: one press, and a pause in speech ends the request.
+            if self._busy or self._pending_approval is not None:
+                return
+            self._pause_speech()
+            self._wake.listen_for_command()
+            self.orb.set_state(LISTENING)
+            self._show_answer("Listening…")
+            self._hide_timer.stop()
             return
         if background_tv and self._pending_approval is not None:
             return
@@ -1199,6 +1291,7 @@ class OrbWindow(QWidget):
         self.orb._timer.stop()
         self._reminder_timer.stop()
         self._speak_poll.stop()
+        self.stop_wake_listener()
         if self._voice is not None:
             try:
                 if self._recorder_proxy is not None:
@@ -1252,6 +1345,18 @@ def launch_orb(
         dashboards[0].raise_()
 
     window.open_dashboard.connect(open_dashboard)
+    if not smoke_test:
+        from max_core.voice.wake import wake_enabled
+
+        if wake_enabled(merged_environment()):
+            if window.start_wake_listener():
+                print("[MAX] Listening for “Max” (on this PC only).", file=sys.stderr)
+            else:
+                print(
+                    "[MAX] Wake word unavailable: check the microphone and that "
+                    "faster-whisper is installed.",
+                    file=sys.stderr,
+                )
     tray = not smoke_test and os.environ.get("MAX_TRAY", "yes").lower() not in {"no", "0", "off"}
     has_tray = tray and window.enable_tray()
     if not (background and has_tray):

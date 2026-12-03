@@ -93,3 +93,37 @@ class QwenVoiceSetupTest(unittest.TestCase):
             ".[desktop]",
         ]
         assert self.stamp.read_text().strip() == launcher.fingerprint(self.project)
+
+
+class WakeWordSetupTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name)
+        (self.project / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+        self.marker = self.project / ".wake-failed"
+
+    def test_on_by_default_and_can_be_turned_off(self) -> None:
+        assert launcher.wants_wake_word(self.project, {})
+        assert not launcher.wants_wake_word(self.project, {"MAX_WAKE_WORD": "off"})
+        (self.project / ".env").write_text("MAX_WAKE_WORD=no\n")
+        assert not launcher.wants_wake_word(self.project, {})
+
+    def test_installs_once_and_does_not_retry_after_failure(self) -> None:
+        failed = subprocess.CompletedProcess([], 1)
+        with (
+            patch.object(launcher.importlib.util, "find_spec", return_value=None),
+            patch.object(launcher.subprocess, "run", return_value=failed) as run,
+        ):
+            launcher.ensure_wake_word(self.project, self.marker)
+            launcher.ensure_wake_word(self.project, self.marker)
+        assert run.call_count == 1
+        assert run.call_args.args[0][-1] == launcher.WAKE_PACKAGE
+
+    def test_skips_when_already_installed(self) -> None:
+        with (
+            patch.object(launcher.importlib.util, "find_spec", return_value=object()),
+            patch.object(launcher.subprocess, "run") as run,
+        ):
+            launcher.ensure_wake_word(self.project, self.marker)
+        run.assert_not_called()
