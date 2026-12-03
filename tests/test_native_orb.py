@@ -500,3 +500,41 @@ def test_connect_phrase_opens_local_apps_page(monkeypatch: pytest.MonkeyPatch, t
     finally:
         window.close()
         app.processEvents()
+
+
+class _FakeTray:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, str]] = []
+        self.hidden = False
+
+    def showMessage(self, title, text, *args):  # type: ignore[no-untyped-def]  # noqa: N802
+        self.messages.append((title, text))
+
+    def hide(self) -> None:
+        self.hidden = True
+
+
+def test_close_hides_to_tray_and_reminders_still_notify(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession()
+    app, window = _orb_with(monkeypatch, session)
+    tray = _FakeTray()
+    window.tray = tray  # type: ignore[assignment]
+    window.close()
+    app.processEvents()
+    assert not window.isVisible() and not session.closed  # still running
+    assert tray.messages[0][0] == "MAX is still running"
+    window._check_reminders()
+    assert tray.messages[-1] == ("MAX reminder", "stretch")
+    window.close()  # a second close does not repeat the tray hint
+    assert len(tray.messages) == 2
+    window.quit_max()
+    app.processEvents()
+    assert session.closed and tray.hidden
+
+
+def test_without_tray_close_still_exits(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession()
+    app, window = _orb_with(monkeypatch, session)
+    window._check_reminders()  # no tray: must not fail
+    window.close()
+    assert session.closed
