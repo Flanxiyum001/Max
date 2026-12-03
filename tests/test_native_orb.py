@@ -502,6 +502,16 @@ def test_connect_phrase_opens_local_apps_page(monkeypatch: pytest.MonkeyPatch, t
         app.processEvents()
 
 
+def test_morning_brief_and_reminders_are_announced(orb) -> None:  # type: ignore[no-untyped-def]
+    _app, window = orb
+    window._brief_running = True
+    window._on_brief("Good morning. You have one reminder today.")
+    assert window._brief_running is False
+    assert "Good morning" in window.answer.text()
+    window._announce("Reminder: call the bank")
+    assert "call the bank" in window.answer.text()
+
+
 class _FakeTray:
     def __init__(self) -> None:
         self.messages: list[tuple[str, str]] = []
@@ -524,7 +534,7 @@ def test_close_hides_to_tray_and_reminders_still_notify(monkeypatch: pytest.Monk
     assert not window.isVisible() and not session.closed  # still running
     assert tray.messages[0][0] == "MAX is still running"
     window._check_reminders()
-    assert tray.messages[-1] == ("MAX reminder", "stretch")
+    assert tray.messages[-1] == ("MAX", "Reminder: stretch")
     window.close()  # a second close does not repeat the tray hint
     assert len(tray.messages) == 2
     window.quit_max()

@@ -352,7 +352,8 @@ def create_app(
         from max_core.assistant_session import default_data_dir
         from max_core.memory_repo import MemoryRepoSync
 
-        memory_sync = MemoryRepoSync.from_env(env, default_data_dir(env))
+        # Shared with the Windows app (its companion runs this same app locally).
+        memory_sync = MemoryRepoSync.from_env(env, default_data_dir(env), github=hub.github)
         if memory_sync is not None:
             log.info("memory repo: restored %d files", memory_sync.pull())
             memory_sync.start()
@@ -903,6 +904,26 @@ def create_app(
         sess = session()
         items = sess.due_reminders() if sess is not None else []
         return {"due": [item["text"] for item in items]}
+
+    brief_lock = threading.Lock()
+
+    @app.get("/api/brief")
+    def brief(request: Request) -> dict[str, str | None]:
+        """Once-a-day morning brief while the orb is open (clock-triggered, not model)."""
+        require(request)
+        if not brief_lock.acquire(blocking=False):
+            return {"brief": None}
+        try:
+            sess = session()
+            if sess is None or not hasattr(sess, "morning_brief"):
+                return {"brief": None}
+            if any(j.status in {"running", "approval"} for j in jobs.values()):
+                return {"brief": None}
+            return {"brief": sess.morning_brief(env)}
+        except Exception:
+            return {"brief": None}
+        finally:
+            brief_lock.release()
 
     @app.post("/api/transcribe")
     async def transcribe_audio(request: Request) -> dict[str, str]:

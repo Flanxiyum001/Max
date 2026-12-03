@@ -728,6 +728,24 @@ class AssistantSession:
         with self._lock:
             return self.archive.search(query)
 
+    def morning_brief(self, env: Mapping[str, str] | None = None) -> str | None:
+        """Once-a-day brief text when it is due (clock-triggered by the host), else None."""
+        from max_core.proactive import brief_prompt, claim_brief, now_in_zone
+
+        settings = merged_environment(env)
+        if "reminders.list" not in {t.name for t in self.registry}:
+            return None
+        if not claim_brief(self.options.data_dir, settings):
+            return None
+        try:
+            reminders = self.store.reminders()
+        except Exception:
+            reminders = []
+        # Reads only: any tool that needs approval is refused without asking.
+        result = self.ask(brief_prompt(reminders, now_in_zone(settings)), approve=lambda *_: False)
+        answer = (result.answer or "").strip()
+        return answer or None
+
     def due_reminders(self) -> list[dict[str, Any]]:
         if "reminders.list" not in {t.name for t in self.registry}:
             return []
