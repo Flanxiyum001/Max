@@ -59,13 +59,18 @@ def _run_key(key: RunKey | None) -> RunKey | None:
     return _WinRunKey() if supported() else None
 
 
-def startup_command(executable: str | None = None) -> str:
-    """pythonw.exe (no console window) when it sits next to the interpreter."""
+def startup_command(executable: str | None = None, home: Path | None = None) -> str:
+    """pythonw.exe (no console window) when it sits next to the interpreter.
+
+    Windows starts Run entries in an arbitrary folder, so the MAX folder (where
+    ``.env`` lives) is passed with ``--home`` and the app switches to it.
+    """
     exe = Path(executable or sys.executable)
     quiet = exe.with_name("pythonw.exe")
     if exe.name.lower() == "python.exe" and quiet.exists():
         exe = quiet
-    return f'"{exe}" -m max_core.native_desktop --background'
+    folder = (home or Path.cwd()).resolve()
+    return f'"{exe}" -m max_core.native_desktop --background "--home={folder}"'
 
 
 def is_enabled(key: RunKey | None = None) -> bool:
@@ -73,14 +78,19 @@ def is_enabled(key: RunKey | None = None) -> bool:
     return key is not None and bool(key.get())
 
 
-def set_enabled(enabled: bool, key: RunKey | None = None, executable: str | None = None) -> bool:
+def set_enabled(
+    enabled: bool,
+    key: RunKey | None = None,
+    executable: str | None = None,
+    home: Path | None = None,
+) -> bool:
     """Turn start-with-Windows on or off. Returns False where it is not supported."""
     key = _run_key(key)
     if key is None:
         return False
     try:
         if enabled:
-            key.set(startup_command(executable))
+            key.set(startup_command(executable, home))
         else:
             key.delete()
     except OSError:
