@@ -34,8 +34,10 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QFont,
+    QIcon,
     QPainter,
     QPixmap,
     QRadialGradient,
@@ -48,6 +50,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QMessageBox,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -418,6 +421,11 @@ class OrbWindow(QWidget):
         self._busy = False
         self._closing = False
         self._close_requested = False
+        # With a tray icon, closing the window only hides it; MAX keeps running
+        # so reminders still reach the owner. quit_max() really exits.
+        self.tray: QSystemTrayIcon | None = None
+        self._quitting = False
+        self._told_about_tray = False
         self._state_timer = QTimer(self)
         self._state_timer.setSingleShot(True)
         self._state_timer.timeout.connect(self._idle_after_reply)
@@ -561,6 +569,9 @@ class OrbWindow(QWidget):
         self.orb.set_state(SPEAKING)
         self._show_answer(text)
         QApplication.beep()
+        if self.tray is not None and not (self.isVisible() and self.isActiveWindow()):
+            # Hidden or behind other windows: a Windows notification is what she sees.
+            self.tray.showMessage("MAX", text, QSystemTrayIcon.MessageIcon.Information, 15_000)
         spoken = False
         try:
             if self.ensure_voice() is not None:
@@ -571,6 +582,56 @@ class OrbWindow(QWidget):
             self._speak_poll.start()
         else:
             self._state_timer.start(6000)
+
+    # --- system tray ---------------------------------------------------------
+    def enable_tray(self) -> bool:
+        """Add the tray icon. Returns False where the desktop has no tray."""
+        if self.tray is not None:
+            return True
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return False
+        from max_core.native_desktop import autostart
+
+        tray = QSystemTrayIcon(QIcon(_sprite((60, 200, 255), 0.9)), self)
+        tray.setToolTip("MAX")
+        menu = QMenu(self)
+        menu.addAction("Show MAX", self.show_from_tray)
+        if self.companion is not None:
+            menu.addAction("Connect apps…", lambda: self._open_connections(None))
+        if autostart.supported():
+            start = QAction("Start with Windows", menu)
+            start.setCheckable(True)
+            start.setChecked(autostart.is_enabled())
+            start.toggled.connect(lambda on: start.setChecked(autostart.set_enabled(on) and on))
+            menu.addAction(start)
+        menu.addSeparator()
+        menu.addAction("Quit MAX", self.quit_max)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._tray_activated)
+        tray.show()
+        self._tray_menu = menu
+        self.tray = tray
+        return True
+
+    def _tray_activated(self, reason: Any) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            if self.isVisible() and self.isActiveWindow():
+                self.hide()
+            else:
+                self.show_from_tray()
+
+    def show_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.setFocus()
+
+    def quit_max(self) -> None:
+        self._quitting = True
+        self.close()
 
     def _set_activity(self, text: str | None, icon: str = "sparkles") -> None:
         if text:
@@ -1081,7 +1142,8 @@ class OrbWindow(QWidget):
         apps = menu.addAction("Connect apps…") if self.companion is not None else None
         reset = menu.addAction("New conversation")
         menu.addSeparator()
-        close = menu.addAction("Close MAX")
+        close = menu.addAction("Hide to tray" if self.tray is not None else "Close MAX")
+        quit_action = menu.addAction("Quit MAX") if self.tray is not None else None
         chosen = menu.exec(event.globalPos())
         if chosen is dash:
             self.open_dashboard.emit()
@@ -1092,8 +1154,22 @@ class OrbWindow(QWidget):
             self._show_answer("New conversation.")
         elif chosen is close:
             self.close()
+        elif quit_action is not None and chosen is quit_action:
+            self.quit_max()
 
     def closeEvent(self, event: Any) -> None:
+        if self.tray is not None and not self._quitting:
+            self.hide()
+            event.ignore()
+            if not self._told_about_tray:
+                self._told_about_tray = True
+                self.tray.showMessage(
+                    "MAX is still running",
+                    "Reminders will pop up here. Right-click the tray icon to quit.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    6_000,
+                )
+            return
         if self._pending_approval is not None:
             self._answer_approval(False)
         if self._busy:
@@ -1125,10 +1201,14 @@ class OrbWindow(QWidget):
         self.core.close()
         if self.companion is not None:
             self.companion.stop()
+        if self.tray is not None:
+            self.tray.hide()
         super().closeEvent(event)
 
 
-def launch_orb(*, smoke_test: bool = False, tv_hotkey: bool = False) -> int:
+def launch_orb(
+    *, smoke_test: bool = False, tv_hotkey: bool = False, background: bool = False
+) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("MAX")
     try:
@@ -1158,8 +1238,11 @@ def launch_orb(*, smoke_test: bool = False, tv_hotkey: bool = False) -> int:
         dashboards[0].raise_()
 
     window.open_dashboard.connect(open_dashboard)
-    window.show()
-    window.setFocus()
+    tray = not smoke_test and os.environ.get("MAX_TRAY", "yes").lower() not in {"no", "0", "off"}
+    has_tray = tray and window.enable_tray()
+    if not (background and has_tray):
+        window.show()
+        window.setFocus()
     if smoke_test:
         app.processEvents()
         healthy = window.isVisible() and window.orb.state == IDLE
