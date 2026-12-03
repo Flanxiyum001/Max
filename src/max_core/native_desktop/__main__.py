@@ -13,16 +13,23 @@ def main() -> int:
         from max_core.tv_remote import pair_main
 
         return pair_main(default_data_dir(merged_environment()) / "tv", args[1:])
-    allowed = {"--smoke-test", "--dashboard", "--magnitude", "--check-magnitude", "--tv-hotkey"}
+    allowed = {
+        "--smoke-test",
+        "--dashboard",
+        "--magnitude",
+        "--check-magnitude",
+        "--tv-hotkey",
+        "--background",
+    }
     if (
         set(args) - allowed
         or len(set(args)) != len(args)
         or ("--check-magnitude" in args and len(args) != 1)
-        or ("--dashboard" in args and ({"--magnitude", "--tv-hotkey"} & set(args)))
+        or ("--dashboard" in args and ({"--magnitude", "--tv-hotkey", "--background"} & set(args)))
     ):
         print(
             "Usage: python -m max_core.native_desktop [--dashboard] [--smoke-test]\n"
-            "       python -m max_core.native_desktop --tv-hotkey [--smoke-test]\n"
+            "       python -m max_core.native_desktop [--background] [--tv-hotkey] [--smoke-test]\n"
             "       python -m max_core.native_desktop --magnitude [--smoke-test]\n"
             "       python -m max_core.native_desktop --check-magnitude\n"
             "       python -m max_core.native_desktop --pair-tv <TV IP>",
@@ -61,7 +68,9 @@ def main() -> int:
     smoke = "--smoke-test" in args
     if "--dashboard" in args:
         return launch(smoke_test=smoke)
-    return launch_orb(smoke_test=smoke, tv_hotkey="--tv-hotkey" in args)
+    return launch_orb(
+        smoke_test=smoke, tv_hotkey="--tv-hotkey" in args, background="--background" in args
+    )
 
 
 if __name__ == "__main__":
