@@ -33,7 +33,15 @@ def installed_connection(env: Mapping[str, str] | None = None) -> StdioMCPConnec
     root = install_dir(env) / "node_modules" / "@playwright" / "mcp"
     manifest = root / "package.json"
     entry = root / "cli.js"
-    node = shutil.which("node")
+    if env is None:
+        node = shutil.which("node")
+    else:
+        path_env = (
+            next((v for k, v in env.items() if k.upper() == "PATH"), None)
+            if os.name == "nt"
+            else env.get("PATH")
+        )
+        node = shutil.which("node", path=path_env) if path_env is not None else shutil.which("node")
     if not node or not os.path.isabs(node):
         raise ValueError("playwright_node_missing")
     if root.is_symlink() or manifest.is_symlink() or entry.is_symlink():

@@ -36,9 +36,9 @@ def validate_python_script(raw: object) -> str:
     return raw
 
 
-def _docker_argv(scratch_host: Path, image: str) -> tuple[str, ...]:
+def _docker_argv(scratch_host: Path, image: str, docker_bin: str = "docker") -> tuple[str, ...]:
     return (
-        "docker",
+        docker_bin,
         "run",
         "--rm",
         "--network",
@@ -81,7 +81,8 @@ def run_python_sandboxed(
     if image not in _ALLOWED_IMAGES:
         raise BoundedCommandError("invalid_script_image")
     validated = validate_python_script(script)
-    if shutil.which("docker") is None:
+    docker_bin = shutil.which("docker")
+    if docker_bin is None:
         raise BoundedCommandError("tool_unavailable")
     scratch_root = workspace_root / _SCRATCH_DIR_NAME
     scratch_dir = scratch_root / f"run-{uuid.uuid4().hex}"
@@ -95,7 +96,7 @@ def run_python_sandboxed(
         except OSError:
             raise BoundedCommandError("tool_failed") from None
         result = run_bounded_command(
-            workspace_root, _docker_argv(scratch_dir, image), timeout_seconds
+            workspace_root, _docker_argv(scratch_dir, image, docker_bin), timeout_seconds
         )
     finally:
         _force_remove_tree(scratch_dir)

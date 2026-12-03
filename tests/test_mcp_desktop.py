@@ -84,14 +84,21 @@ def test_missing_token_blocks_enabled_runtime(
         manager.runtime()
 
 
-def test_profile_rejects_symlink_and_duplicate_connections(tmp_path: Path) -> None:
+def test_profile_rejects_symlink_and_duplicate_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     profile = tmp_path / "config.json"
     manager = MCPDesktopManager(profile, env={})
     manager.add("github", "https://example.test/mcp")
     with pytest.raises(MCPSettingsError, match="duplicate_mcp_connection"):
         manager.add("github", "https://example.test/mcp")
     link = tmp_path / "linked.json"
-    link.symlink_to(profile)
+    try:
+        link.symlink_to(profile)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        monkeypatch.setattr(Path, "is_symlink", lambda self: self == link)
     with pytest.raises(MCPSettingsError, match="unsafe_mcp_profile"):
         MCPDesktopManager(link, env={}).connections()
 
@@ -129,17 +136,18 @@ def test_stdio_add_requires_host_allowlist(tmp_path: Path, monkeypatch: pytest.M
 def test_stdio_add_rejects_unallowlisted_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    allowlist = "/usr/bin/git"
+    allowlist = str((tmp_path / "git").resolve())
+    evil = str((tmp_path / "sh").resolve())
     manager = MCPDesktopManager(
         tmp_path / "profile.json", env={"MAX_MCP_STDIO_BINARIES": allowlist}
     )
     with pytest.raises(MCPSettingsError, match="stdio_command_not_allowed"):
-        manager.add_stdio("evil", "/bin/sh", ())
+        manager.add_stdio("evil", evil, ())
     relative = MCPDesktopManager(
         tmp_path / "other.json", env={"MAX_MCP_STDIO_BINARIES": "relative/path"}
     )
     with pytest.raises(MCPSettingsError, match="stdio_not_allowed"):
-        relative.add_stdio("gitlocal", "/usr/bin/git", ())
+        relative.add_stdio("gitlocal", allowlist, ())
 
 
 def test_stdio_profile_roundtrip_and_fail_closed_runtime(

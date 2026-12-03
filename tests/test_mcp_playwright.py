@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -117,3 +119,13 @@ def test_register_playwright_mcp_persists_into_desktop_manager(tmp_path: Path) -
     unallowed_manager = MCPDesktopManager(tmp_path / "other.json", env={})
     with pytest.raises(MCPSettingsError, match="stdio_not_allowed"):
         register_playwright_mcp(unallowed_manager, binary=resolved)
+
+
+def test_resolve_playwright_binary_uses_env_path(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_npx = bin_dir / ("npx.cmd" if os.name == "nt" else "npx")
+    fake_npx.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+    if os.name != "nt":
+        fake_npx.chmod(fake_npx.stat().st_mode | stat.S_IXUSR)
+    assert resolve_playwright_binary({"PATH": str(bin_dir)}) == str(fake_npx.resolve())
