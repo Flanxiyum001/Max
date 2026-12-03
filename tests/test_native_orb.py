@@ -289,7 +289,7 @@ def test_space_listens_then_answers_aloud(monkeypatch: pytest.MonkeyPatch) -> No
     _settle(app, window)
     assert session.asked == "what time is it"
     assert window.answer.text() == "You asked: what time is it"
-    assert voice.spoken == ["You asked: what time is it"]
+    assert voice.spoken == ["You asked: what time is it."]
     assert window.orb.state == "speaking"
     QTest.keyClick(window, Qt.Key.Key_Escape)  # Esc stops speech
     assert voice.interrupted == 1 and window.orb.state == "idle"
@@ -601,4 +601,101 @@ def test_qwen_settings_in_dotenv_reach_the_voice_worker(
     assert os.environ["MAX_LOCAL_TTS"] == "qwen"
     assert os.environ["MAX_QWEN_MODEL_DIR"] == str(tmp_path)
     assert type(voice._tts).__name__ == "LocalNeuralTTS"  # falls back cleanly without weights
+    window.close()
+
+
+class _FakeTranscriber:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.calls: list[int] = []
+
+    def transcribe(self, pcm: bytes, *, hint: str = "Max") -> str:
+        self.calls.append(len(pcm))
+        return self.text
+
+
+def _listener(text: str):  # type: ignore[no-untyped-def]
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from max_core.native_desktop.wake_listener import WakeListener
+
+    QApplication.instance() or QApplication([])
+    listener = WakeListener(_FakeTranscriber(text))
+    events: list[tuple[str, str]] = []
+    listener.heard.connect(lambda kind, said: events.append((kind, said)))
+    return listener, events
+
+
+def test_wake_listener_reports_wake_and_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    listener, events = _listener("Hey Max, open YouTube in Chrome.")
+    listener._handle("wake", bytes(32000 * 2))
+    assert events == [("wake", "open YouTube in Chrome")]
+    listener, events = _listener("Nice weather today.")
+    listener._handle("wake", bytes(32000))
+    assert events == []
+    listener, events = _listener("what's on my calendar")
+    listener._handle("command", bytes(32000))
+    assert events == [("command", "what's on my calendar")]
+
+
+def test_wake_listener_times_out_and_mutes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    listener, events = _listener("x")
+
+    class _IO:
+        def readAll(self):  # type: ignore[no-untyped-def]  # noqa: N802
+            from PySide6.QtCore import QByteArray
+
+            return QByteArray(bytes(1600))
+
+    listener._device_io = _IO()
+    listener.listen_for_command()
+    for _ in range(200):
+        listener._tick()
+    assert events == [("timeout", "")] and not listener.awaiting_command
+    muted = True
+    listener._muted = lambda: muted
+    listener.listen_for_command()
+    for _ in range(400):
+        listener._tick()  # muted ticks never time out (MAX is talking)
+    assert listener.awaiting_command
+
+
+def test_orb_answers_wake_and_runs_spoken_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession()
+    app, window = _orb_with(monkeypatch, session)
+
+    class _Wake:
+        enabled = True
+
+        def __init__(self) -> None:
+            self.commands = 0
+
+        def listen_for_command(self) -> None:
+            self.commands += 1
+
+        def stop(self) -> None:
+            pass
+
+    wake = _Wake()
+    window._wake = wake
+    window._on_wake_event("wake", "")
+    assert window.answer.text() == "Yes, boss?" and wake.commands == 1
+    window._on_wake_event("command", "")
+    assert "didn't catch that" in window.answer.text()
+    window.toggle_listening()  # Space starts hands-free capture, no second press
+    assert wake.commands == 2 and window.answer.text() == "Listening…"
+    window._on_wake_event("wake", "open example")
+    for _ in range(400):
+        app.processEvents()
+        if window._pending_approval is not None:
+            break
+    assert window._pending_approval is not None  # effectful tools still ask first
+    window._answer_approval(True)
+    window._pool.waitForDone()
+    for _ in range(50):
+        app.processEvents()
+    assert session.decisions == [True]
     window.close()

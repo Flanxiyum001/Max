@@ -437,7 +437,10 @@ class VoiceController:
             return future.result()
 
     def speak_text(self, text: str) -> bool:
-        if not isinstance(text, str) or not text.strip():
+        from max_core.voice.speakable import speakable
+
+        text = speakable(text) if isinstance(text, str) else ""
+        if not text:
             return False
         with self._lock:
             if not self._tts.available:

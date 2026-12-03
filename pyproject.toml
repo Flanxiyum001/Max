@@ -44,6 +44,7 @@ desktop = [
     "PySide6>=6.8,<7",
 ]
 tv = ["androidtvremote2==0.3.3"]
+wake = ["faster-whisper==1.2.1"]
 local-voice = [
     "faster-whisper==1.2.1",
     "qwen-tts==0.1.1",
