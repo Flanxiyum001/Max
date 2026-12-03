@@ -483,17 +483,79 @@ def system_status(_: Mapping[str, Any]) -> str:
 _APP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,60}")
 
 
+# Browser name -> (Windows "start" name, macOS app name, Linux executables).
+BROWSERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "chrome": ("chrome", "Google Chrome", ("google-chrome", "google-chrome-stable", "chromium")),
+    "edge": ("msedge", "Microsoft Edge", ("microsoft-edge", "microsoft-edge-stable")),
+    "firefox": ("firefox", "Firefox", ("firefox",)),
+    "brave": ("brave", "Brave Browser", ("brave-browser", "brave")),
+    "opera": ("opera", "Opera", ("opera",)),
+}
+_BROWSER_ALIASES = {"google chrome": "chrome", "microsoft edge": "edge", "msedge": "edge"}
+_BARE_SITE = re.compile(r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?$", re.I)
+
+
+_PROGRAM_EXT = re.compile(r"\.(exe|bat|cmd|msc|lnk|ps1)$", re.I)
+
+
+def _windows_browser_exe(start_name: str) -> str | None:
+    """Installed browser path from Windows' App Paths registry (no shell involved)."""
+    if sys.platform != "win32":
+        return shutil.which(start_name)
+    import winreg
+
+    sub = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{start_name}.exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, sub) as key:
+                value, _ = winreg.QueryValueEx(key, "")
+        except OSError:
+            continue
+        if isinstance(value, str) and value.strip('"') and Path(value.strip('"')).is_file():
+            return value.strip('"')
+    return shutil.which(start_name)
+
+
+def _browser(name: str) -> str:
+    key = " ".join(name.lower().split())
+    key = _BROWSER_ALIASES.get(key, key)
+    if key not in BROWSERS:
+        raise ToolError("unknown_browser")
+    return key
+
+
 def open_target(
     args: Mapping[str, Any], launcher: Callable[[list[str]], None] | None = None
 ) -> str:
     target = args["target"].strip()
+    browser = _browser(args["browser"]) if args.get("browser") else None
+    if _BARE_SITE.match(target) and not _PROGRAM_EXT.search(target):
+        target = "https://" + target  # "youtube.com" means the website
+    run = launcher or (lambda cmd: subprocess.Popen(cmd, close_fds=True))  # noqa: S603
     if re.match(r"^https?://", target, re.IGNORECASE):
         _check_url(target, resolve=False)
-        webbrowser.open(target)
-        return f"opened {target}"
+        if browser is None:
+            webbrowser.open(target)
+            return f"opened {target}"
+        win, mac, linux = BROWSERS[browser]
+        if sys.platform == "win32":
+            # Never through cmd: a URL's & or | would be read as shell syntax.
+            exe = _windows_browser_exe(win)
+            if exe is None:
+                raise ToolError("browser_not_found")
+            run([exe, target])
+        elif sys.platform == "darwin":
+            run(["open", "-a", mac, target])
+        else:
+            exe = next((e for e in map(shutil.which, linux) if e), None)
+            if exe is None:
+                raise ToolError("browser_not_found")
+            run([exe, target])
+        return f"opened {target} in {browser}"
+    if browser is not None:
+        raise ToolError("browser_needs_url")
     if not _APP.fullmatch(target):
         raise ToolError("invalid_app_name")
-    run = launcher or (lambda cmd: subprocess.Popen(cmd, close_fds=True))  # noqa: S603
     if sys.platform == "win32":
         run(["cmd", "/c", "start", "", target])
     elif sys.platform == "darwin":
@@ -710,10 +772,20 @@ def assistant_registry(
         tools.append(
             Tool(
                 "apps.open",
-                "Open a website (http/https URL, e.g. https://mail.google.com or "
-                "https://www.youtube.com) or launch an installed app by name (e.g. chrome).",
+                "Open a website (URL such as https://www.youtube.com) or launch an installed "
+                "app by name (e.g. spotify). When the owner names a browser ('open YouTube "
+                "in Chrome'), pass the site URL as target and the browser in 'browser'.",
                 ToolRisk.EFFECTFUL,
-                (ToolParam("target", str, "URL or app name", max_length=500),),
+                (
+                    ToolParam("target", str, "URL or app name", max_length=500),
+                    ToolParam(
+                        "browser",
+                        str,
+                        "only if the owner names one: chrome, edge, firefox, brave or opera",
+                        required=False,
+                        max_length=20,
+                    ),
+                ),
                 open_target,
             )
         )
