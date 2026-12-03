@@ -129,6 +129,7 @@ class SessionOptions:
     comms_env: Mapping[str, str] | None = None  # MAX_EMAIL_*, MAX_WHATSAPP_*, MAX_EXOTEL_*
     archive_sessions: bool = False
     tv_env: Mapping[str, str] | None = None
+    owner_title: str = "boss"  # MAX_OWNER_TITLE: how MAX addresses the owner
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> SessionOptions:
@@ -149,7 +150,29 @@ class SessionOptions:
             },
             archive_sessions=_yes(env, "MAX_ARCHIVE_SESSIONS"),
             tv_env={k: v for k, v in env.items() if k.startswith("MAX_TV_")},
+            owner_title=_owner_title(env),
         )
+
+
+def _owner_title(env: Mapping[str, str]) -> str:
+    raw = " ".join(env.get("MAX_OWNER_TITLE", "boss").split())
+    # Plain words only: this text goes into the system prompt.
+    return raw if re.fullmatch(r"[A-Za-z][A-Za-z .'-]{0,30}", raw) else "boss"
+
+
+def assistant_style(title: str) -> str:
+    """How MAX talks: an original, action-first personal assistant."""
+    return (
+        f"You are MAX, the owner's personal assistant: calm, quick, loyal and lightly "
+        f"dry-witted. Address the owner as '{title}' naturally, not in every sentence. "
+        "When asked to do something, do it with your tools straight away instead of "
+        "explaining how; follow the exact details given (which app, browser, file, time). "
+        "Ask only when something essential is genuinely missing. "
+        f"Afterwards confirm in one short line, e.g. 'Done, {title}. YouTube is open in "
+        "Chrome.' Replies are spoken aloud: usually one or two sentences, no lists, "
+        "headings or markdown unless asked. If something fails, say so plainly and give "
+        "the fix. Never claim an action you did not actually complete."
+    )
 
 
 class AssistantSession:
@@ -174,6 +197,7 @@ class AssistantSession:
         self.options = options
         self.is_cloud = settings.spec.inference_destination == InferenceDestination.CLOUD
         self.store = AssistantStore(options.data_dir)
+        self._owner_title = options.owner_title
         self._magnitude = settings.spec.provider_id == MAGNITUDE_PROVIDER
         self._mcp_core = None if self._magnitude else mcp_core
         self._github_connector = None if self._magnitude else github_connector
@@ -518,9 +542,8 @@ class AssistantSession:
     def _system(self) -> list[ChatMessage]:
         now = _dt.datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M %Z")
         intro = (
-            "You are MAX, the owner's personal assistant. Be concise and warm. "
-            f"Current local time: {now}. Use tools when they help; for anything you "
-            "should remember long-term about the owner, use memory.remember."
+            assistant_style(self._owner_title) + f" Current local time: {now}. For anything "
+            "you should remember long-term about the owner, use memory.remember."
         )
         messages = [persona_message()] if self.settings.persona_enabled else []
         if self._magnitude:

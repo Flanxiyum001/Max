@@ -14,6 +14,7 @@ The orb only animates "thinking" while a real model request is running.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import sys
@@ -389,6 +390,51 @@ _ERRORS = {
 }
 
 
+def _wants_connection(prompt: str) -> bool:
+    from max_core.web.mcp_hub import connection_intent
+
+    return connection_intent(prompt) is not None
+
+
+def _instance_name() -> str:
+    user = os.environ.get("USERNAME") or os.environ.get("USER") or "owner"
+    return "max-orb-" + "".join(c for c in user if c.isalnum())[:40]
+
+
+def _hand_over_to_running_max(name: str) -> bool:
+    """If MAX is already running (e.g. in the tray), ask it to show and return True."""
+    from PySide6.QtNetwork import QLocalSocket
+
+    socket = QLocalSocket()
+    socket.connectToServer(name)
+    if not socket.waitForConnected(500):
+        return False
+    socket.write(b"show")
+    socket.waitForBytesWritten(500)
+    socket.disconnectFromServer()
+    return True
+
+
+def _setup_log(data_dir: Path) -> None:
+    """Warnings and errors go to <data dir>/max.log so problems can be diagnosed."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            data_dir / "max.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8"
+        )
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setLevel(logging.WARNING)
+    root = logging.getLogger()
+    root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.WARNING:
+        root.setLevel(logging.WARNING)
+
+
 class OrbWindow(QWidget):
     open_dashboard = Signal()
     brief_ready = Signal(str)
@@ -424,6 +470,8 @@ class OrbWindow(QWidget):
         # With a tray icon, closing the window only hides it; MAX keeps running
         # so reminders still reach the owner. quit_max() really exits.
         self.tray: QSystemTrayIcon | None = None
+        # Why app connections (MCP) are unavailable, in plain words, if they are.
+        self.companion_error: str | None = None
         self._quitting = False
         self._told_about_tray = False
         self._state_timer = QTimer(self)
@@ -917,6 +965,10 @@ class OrbWindow(QWidget):
         if self.companion is not None and self._open_connections(prompt):
             self.input.clear()
             return
+        if self.companion is None and self.companion_error and _wants_connection(prompt):
+            self.input.clear()
+            self._show_answer(self.companion_error)
+            return
         if prompt == "/search" or prompt.startswith("/search "):
             self.input.clear()
             session = self.ensure_session()
@@ -1216,7 +1268,23 @@ def launch_orb(
     except NativeDesktopError as exc:
         print(f"MAX configuration error: {exc.code}", file=sys.stderr)
         return 2
+    log = logging.getLogger(__name__)
+    server = None
+    if not smoke_test:
+        _setup_log(default_data_dir(merged_environment()))
+        name = _instance_name()
+        if _hand_over_to_running_max(name):
+            print("[MAX] MAX is already running; showing it.", file=sys.stderr)
+            return 0
+        from PySide6.QtNetwork import QLocalServer
+
+        server = QLocalServer()
+        QLocalServer.removeServer(name)  # clears a stale name left by a crash
+        if not server.listen(name):
+            log.warning("single-instance listener unavailable")
+            server = None
     companion = None
+    companion_error = None
     if not smoke_test and os.environ.get("MAX_DESKTOP_APPS", "yes").lower() not in {"no", "0"}:
         try:
             from max_core.native_desktop.companion import DesktopCompanion
@@ -1224,9 +1292,33 @@ def launch_orb(
             candidate = DesktopCompanion()
             if candidate.start():
                 companion = candidate
+            else:
+                companion_error = (
+                    f"App connections are off: port {candidate.port} is in use by another "
+                    "program. Close it, or set MAX_DESKTOP_PORT to a free port, then restart me."
+                )
         except Exception as exc:  # never block the app on the optional service
+            log.warning("app connections unavailable", exc_info=True)
             print(f"[MAX] App connections unavailable: {type(exc).__name__}", file=sys.stderr)
+            companion_error = (
+                f"App connections failed to start ({type(exc).__name__}). "
+                "Details are in max.log in MAX's data folder."
+            )
+        if companion_error:
+            log.warning(companion_error)
     window = OrbWindow(core, companion=companion)
+    window.companion_error = companion_error
+    if server is not None:
+        instance_server = server
+
+        def _show_request() -> None:
+            conn = instance_server.nextPendingConnection()
+            if conn is not None:
+                conn.disconnectFromServer()
+            window.show_from_tray()
+
+        instance_server.newConnection.connect(_show_request)
+        window._instance_server = instance_server
     dashboards: list[QWidget] = []
 
     def open_dashboard() -> None:
