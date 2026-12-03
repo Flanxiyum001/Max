@@ -10,9 +10,30 @@ import sys
 import tempfile
 from pathlib import Path
 
+QWEN_KEY = "MAX_LOCAL_TTS"
 
-def fingerprint(project: Path) -> str:
+
+def wants_qwen_voice(project: Path, env: dict[str, str] | None = None) -> bool:
+    """MAX_LOCAL_TTS=qwen in the environment or in .env (read without max_core,
+    which may not be installed yet)."""
+    source = os.environ if env is None else env
+    value = source.get(QWEN_KEY)
+    if value is None:
+        try:
+            lines = project.joinpath(".env").read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            lines = []
+        for line in lines:
+            name, sep, raw = line.strip().partition("=")
+            if sep and name.strip().removeprefix("export ").strip() == QWEN_KEY:
+                value = raw.split("#", 1)[0].strip().strip("\"'")
+    return (value or "").lower() == "qwen"
+
+
+def fingerprint(project: Path, voice: bool = False) -> str:
     digest = hashlib.sha256()
+    if voice:
+        digest.update(b"local-voice")
     digest.update(project.joinpath("pyproject.toml").read_bytes())
     digest.update(os.fsencode(project.resolve()))
     digest.update(sys.version.encode("utf-8"))
@@ -26,8 +47,9 @@ def read_stamp(stamp: Path) -> str | None:
         return None
 
 
-def desktop_present() -> bool:
-    return all(importlib.util.find_spec(name) is not None for name in ("max_core", "PySide6"))
+def desktop_present(voice: bool = False) -> bool:
+    names = ("max_core", "PySide6", "qwen_tts") if voice else ("max_core", "PySide6")
+    return all(importlib.util.find_spec(name) is not None for name in names)
 
 
 def write_stamp(stamp: Path, expected: str) -> None:
@@ -44,18 +66,33 @@ def write_stamp(stamp: Path, expected: str) -> None:
             temp.unlink(missing_ok=True)
 
 
-def prepare(project: Path, stamp: Path, *, repair: bool = False) -> int:
-    expected = fingerprint(project)
-    if not repair and read_stamp(stamp) == expected and desktop_present():
+def prepare(project: Path, stamp: Path, *, repair: bool = False, voice: bool = False) -> int:
+    expected = fingerprint(project, voice)
+    if not repair and read_stamp(stamp) == expected and desktop_present(voice):
         return 0
+    if voice:
+        # Qwen speech is optional: if its packages cannot install on this Python,
+        # MAX still starts with the standard voice instead of failing to launch.
+        code = _install(project, stamp, expected, repair, ".[desktop,local-voice]")
+        if code == 0:
+            return 0
+        print(
+            "[MAX] Could not install the Qwen voice packages; using the standard voice. "
+            "See docs/LOCAL_VOICE_PREVIEW.md.",
+            flush=True,
+        )
+        expected = fingerprint(project)
+    return _install(project, stamp, expected, repair, ".[desktop]")
 
+
+def _install(project: Path, stamp: Path, expected: str, repair: bool, target: str) -> int:
     # If an install is interrupted or fails, never leave a current stamp behind.
     stamp.unlink(missing_ok=True)
     print("[MAX] Preparing desktop dependencies in .venv...", flush=True)
     args = [sys.executable, "-m", "pip", "install"]
     if repair:
         args.append("--force-reinstall")
-    args.extend(["-e", ".[desktop]"])
+    args.extend(["-e", target])
     result = subprocess.run(args, cwd=project, check=False)
     if result.returncode:
         return result.returncode
@@ -67,7 +104,12 @@ def main() -> int:
     project = Path(__file__).resolve().parents[1]
     stamp = project / ".venv" / ".max-desktop-installed"
     try:
-        return prepare(project, stamp, repair=os.environ.get("MAX_DESKTOP_REPAIR") == "1")
+        return prepare(
+            project,
+            stamp,
+            repair=os.environ.get("MAX_DESKTOP_REPAIR") == "1",
+            voice=wants_qwen_voice(project),
+        )
     except OSError as exc:
         print(f"[MAX] Desktop setup could not finish: {exc}", file=sys.stderr)
         return 3

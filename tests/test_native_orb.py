@@ -583,4 +583,22 @@ def test_connect_request_explains_why_apps_are_off(monkeypatch: pytest.MonkeyPat
     window.send()
     assert "port 8765" in window.answer.text()
     assert session.decisions == []  # never sent to the model
+
+
+def test_qwen_settings_in_dotenv_reach_the_voice_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:  # type: ignore[no-untyped-def]
+    import os
+
+    app, window = _orb_with(monkeypatch, _FakeSession())
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(
+        f"MAX_LOCAL_TTS=qwen\nMAX_QWEN_MODEL_DIR={tmp_path}\n", encoding="utf-8"
+    )
+    for key in ("MAX_LOCAL_TTS", "MAX_QWEN_MODEL_DIR", "MAX_LOCAL_NEURAL_VOICE"):
+        monkeypatch.delenv(key, raising=False)
+    voice = window._default_voice()
+    assert os.environ["MAX_LOCAL_TTS"] == "qwen"
+    assert os.environ["MAX_QWEN_MODEL_DIR"] == str(tmp_path)
+    assert type(voice._tts).__name__ == "LocalNeuralTTS"  # falls back cleanly without weights
     window.close()
