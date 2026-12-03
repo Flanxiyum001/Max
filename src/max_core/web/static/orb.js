@@ -1247,7 +1247,11 @@ setInterval(async () => {
     pendingReminders.push(...due);
     if (pendingReminders.length && !busy && !listening && !transcribing && !speechRun) {
       await say("Reminder: " + pendingReminders.splice(0).join(" · "));
+      return;
     }
+    // Morning brief: the server decides if it's due (once a day, from MAX_BRIEF_TIME).
+    const { brief } = await (await api("/api/brief")).json();
+    if (brief && !busy && !listening && !transcribing && !speechRun) await say(brief);
   } catch {}
 }, 30000);
 
