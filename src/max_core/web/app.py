@@ -352,7 +352,8 @@ def create_app(
         from max_core.assistant_session import default_data_dir
         from max_core.memory_repo import MemoryRepoSync
 
-        memory_sync = MemoryRepoSync.from_env(env, default_data_dir(env))
+        # Shared with the Windows app (its companion runs this same app locally).
+        memory_sync = MemoryRepoSync.from_env(env, default_data_dir(env), github=hub.github)
         if memory_sync is not None:
             log.info("memory repo: restored %d files", memory_sync.pull())
             memory_sync.start()

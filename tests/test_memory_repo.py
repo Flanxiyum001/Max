@@ -85,3 +85,59 @@ def test_from_env_needs_token_and_repo(tmp_path: Path) -> None:
         )
         is not None
     )
+
+
+def test_never_uploads_config_or_other_json(tmp_path: Path) -> None:
+    gh = FakeGitHub({})
+    sync = MemoryRepoSync("o/Max-memory", "tok", tmp_path, http=gh.client)
+    sync.pull()
+    (tmp_path / "config.json").write_text('{"openai_api_key": "sk-secret"}')
+    (tmp_path / "credentials.json").write_text("{}")
+    (tmp_path / "notes.json").write_text("[]")
+    sync.push()
+    assert gh.puts == ["state/web/notes.json"]
+
+
+def test_no_upload_before_first_download(tmp_path: Path) -> None:
+    gh = FakeGitHub({"state/web/memory.json": b"[]"})
+    sync = MemoryRepoSync("o/Max-memory", "tok", tmp_path, http=gh.client)
+    (tmp_path / "memory.json").write_text('[{"id":"x","fact":"local only","created":""}]')
+    assert sync.push() == 0 and gh.puts == []
+
+
+def test_web_and_windows_share_memory_through_the_repo(tmp_path: Path) -> None:
+    gh = FakeGitHub({"state/web/memory.json": b"[]"})
+    web_dir, pc_dir = tmp_path / "web", tmp_path / "pc"
+    web = MemoryRepoSync("o/Max-memory", "tok", web_dir, http=gh.client)
+    pc = MemoryRepoSync("o/Max-memory", "tok", pc_dir, http=gh.client)
+    web.pull()
+    pc.pull()
+    fact = b'[{"id":"a","fact":"Owner likes Ava","created":""}]'
+    (web_dir / "memory.json").write_bytes(fact)
+    assert web.push() == 1
+    assert pc.refresh() == 1
+    assert (pc_dir / "memory.json").read_bytes() == fact
+
+
+class _Connector:
+    def __init__(self, connected: bool) -> None:
+        self.connected = connected
+
+    def status(self) -> dict[str, Any]:
+        return {"connected": self.connected, "account": "Flanxiyum001"}
+
+    def fresh_token(self) -> str:
+        return "ghu_connected_account"
+
+
+def test_uses_connected_github_account_when_no_token(tmp_path: Path) -> None:
+    connector = _Connector(False)
+    sync = MemoryRepoSync.from_env({}, tmp_path, github=connector)
+    assert sync is not None and not sync.ready
+    assert sync.pull() == 0  # waits until GitHub is connected
+    connector.connected = True
+    assert sync.ready and sync.repo == "Flanxiyum001/Max-memory"
+    gh = FakeGitHub({"state/web/notes.json": b"[]"})
+    sync._http = gh.client
+    assert sync.pull() == 1 and gh.auth == {"Bearer ghu_connected_account"}
+    assert MemoryRepoSync.from_env({"MAX_MEMORY_SYNC": "off"}, tmp_path, github=connector) is None
