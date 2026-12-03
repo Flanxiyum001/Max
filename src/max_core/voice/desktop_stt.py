@@ -986,11 +986,19 @@ def desktop_stt_from_environment(
         settings = dict(env)
     endpoint = settings.get("MAX_STT_ENDPOINT") or None
     api_key = settings.get("MAX_STT_API_KEY") or None
+    model = settings.get("MAX_STT_MODEL") or DEFAULT_STT_MODEL
+    chat = (settings.get("MAX_TRIAL_ENDPOINT") or "").strip()
+    if endpoint is None and api_key is None and chat.endswith("/chat/completions"):
+        # Same as the web orb: speech goes to the chat provider (e.g. FreeLLMAPI)
+        # with its key, instead of an unrelated OpenAI key that answers 401.
+        endpoint = chat[: -len("/chat/completions")] + "/audio/transcriptions"
+        api_key = settings.get("MAX_TRIAL_API_KEY") or None
+        model = settings.get("MAX_STT_MODEL") or "whisper-large-v3"
     return DesktopSpeechToText(
         desktop_config=config if endpoint is None and api_key is None else None,
         endpoint=endpoint,
         api_key=api_key,
-        model=settings.get("MAX_STT_MODEL") or DEFAULT_STT_MODEL,
+        model=model,
         vocabulary=settings.get("MAX_STT_VOCAB", ""),
         language=settings.get("MAX_STT_LANGUAGE") or None,
         audio_mode=settings.get("MAX_STT_AUDIO_MODE") or "filtered",
