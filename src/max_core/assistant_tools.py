@@ -8,6 +8,7 @@ owner explicitly opts in for cloud models (see ``assistant_registry``).
 
 from __future__ import annotations
 
+import calendar
 import datetime as _dt
 import html
 import ipaddress
@@ -141,10 +142,18 @@ class AssistantStore:
         raise ToolError("not_found")
 
     # reminders ------------------------------------------------------------
-    def add_reminder(self, text: str, due: _dt.datetime | None) -> dict[str, Any]:
+    def add_reminder(
+        self, text: str, due: _dt.datetime | None, repeat: str | None = None
+    ) -> dict[str, Any]:
         text = " ".join(text.split())
         if not text:
             raise ToolError("empty_reminder")
+        repeat = (repeat or "").strip().lower() or None
+        if repeat is not None:
+            if repeat not in REPEATS:
+                raise ToolError("invalid_repeat")
+            if due is None:
+                raise ToolError("repeat_needs_due")
         item = {
             "id": uuid.uuid4().hex[:8],
             "text": text,
@@ -153,6 +162,8 @@ class AssistantStore:
             "notified": False,
             "created": _now().isoformat(),
         }
+        if repeat:
+            item["repeat"] = repeat
         with self._lock:
             items = self._load("reminders")
             if len([i for i in items if not i.get("done")]) >= 500:
@@ -178,6 +189,21 @@ class AssistantStore:
                     return "marked done"
         raise ToolError("not_found")
 
+    def snooze(self, item_id: str, minutes: int, now: _dt.datetime | None = None) -> dict[str, Any]:
+        """Push a reminder back by ``minutes`` and let it fire again."""
+        if not 1 <= minutes <= 7 * 24 * 60:
+            raise ToolError("invalid_snooze")
+        now = now or _now()
+        with self._lock:
+            items = self._load("reminders")
+            for item in items:
+                if item.get("id") == item_id and not item.get("done"):
+                    item["due"] = (now + _dt.timedelta(minutes=minutes)).isoformat()
+                    item["notified"] = False
+                    self._save("reminders", items)
+                    return item
+        raise ToolError("not_found")
+
     def pop_due(self, now: _dt.datetime | None = None) -> list[dict[str, Any]]:
         """Reminders now due that have not been announced yet (marks them notified)."""
         now = now or _now()
@@ -189,14 +215,47 @@ class AssistantStore:
                 if item.get("done") or item.get("notified") or not isinstance(when, str):
                     continue
                 try:
-                    if _dt.datetime.fromisoformat(when) <= now:
-                        item["notified"] = True
-                        due.append(item)
+                    when_dt = _dt.datetime.fromisoformat(when)
                 except ValueError:
                     continue
+                if when_dt > now:
+                    continue
+                repeat = item.get("repeat")
+                if repeat in REPEATS:
+                    # Announce once, then move to the next occurrence after now.
+                    due.append(dict(item))
+                    item["due"] = next_occurrence(when_dt, repeat, now).isoformat()
+                else:
+                    item["notified"] = True
+                    due.append(item)
             if due:
                 self._save("reminders", items)
         return due
+
+
+REPEATS = ("daily", "weekdays", "weekly", "monthly")
+
+
+def next_occurrence(when: _dt.datetime, repeat: str, now: _dt.datetime) -> _dt.datetime:
+    """The first occurrence of a repeating reminder strictly after ``now``."""
+    nxt = when
+    for _ in range(2000):
+        if repeat == "daily":
+            nxt += _dt.timedelta(days=1)
+        elif repeat == "weekdays":
+            nxt += _dt.timedelta(days=1)
+            while nxt.weekday() >= 5:
+                nxt += _dt.timedelta(days=1)
+        elif repeat == "weekly":
+            nxt += _dt.timedelta(weeks=1)
+        else:  # monthly, clamped to the month's last day
+            year, month = divmod(nxt.month, 12)
+            year, month = nxt.year + year, month + 1
+            day = min(when.day, calendar.monthrange(year, month)[1])
+            nxt = nxt.replace(year=year, month=month, day=day)
+        if nxt > now:
+            return nxt
+    raise ToolError("invalid_repeat")
 
 
 def _now() -> _dt.datetime:
@@ -206,8 +265,12 @@ def _now() -> _dt.datetime:
 _REL = re.compile(r"^in\s+(\d{1,4})\s*(minute|min|hour|hr|day|week)s?$", re.IGNORECASE)
 
 
+_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
 def parse_due(raw: str, now: _dt.datetime | None = None) -> _dt.datetime:
-    """Accept 'in 10 minutes', 'tomorrow 09:00', 'today 18:30', 'YYYY-MM-DD HH:MM'."""
+    """Accept 'in 10 minutes', 'tomorrow 9am', 'today 18:30', '5:30pm', 'friday 14:00',
+    'next monday', 'tonight' or 'YYYY-MM-DD HH:MM'."""
     now = now or _now()
     text = raw.strip().lower()
     match = _REL.match(text)
@@ -220,16 +283,36 @@ def parse_due(raw: str, now: _dt.datetime | None = None) -> _dt.datetime:
             "w": _dt.timedelta(weeks=amount),
         }[unit]
         return now + delta
-    day_match = re.fullmatch(r"(today|tomorrow)(?:\s+(?:at\s+)?(\d{1,2}):(\d{2}))?", text)
-    if day_match:
-        base = now.date() + _dt.timedelta(days=1 if day_match.group(1) == "tomorrow" else 0)
-        hour, minute = (
-            (int(day_match.group(2)), int(day_match.group(3))) if day_match.group(2) else (9, 0)
-        )
+    day_match = re.fullmatch(
+        r"(?:(today|tomorrow|tonight)|(?:next\s+)?(" + "|".join(_DAYS) + r")[a-z]*)?"
+        r"\s*(?:at\s+)?(?:(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?",
+        text,
+    )
+    word, weekday, hour_s, minute_s, ampm = day_match.groups() if day_match else (None,) * 5
+    # A bare number ("5") is ambiguous, so a time alone needs ':MM' or am/pm.
+    if day_match and (word or weekday or (hour_s and (minute_s or ampm))):
+        hour = int(hour_s) if hour_s is not None else (20 if word == "tonight" else 9)
+        minute = int(minute_s or 0)
+        if ampm:
+            if not 1 <= hour <= 12:
+                raise ToolError("invalid_due_time")
+            hour = hour % 12 + (12 if ampm == "pm" else 0)
         try:
-            return _dt.datetime.combine(base, _dt.time(hour, minute), tzinfo=now.tzinfo)
+            at = _dt.time(hour, minute)
         except ValueError:
             raise ToolError("invalid_due_time") from None
+        if weekday:
+            ahead = (_DAYS.index(weekday) - now.weekday()) % 7
+            base = now.date() + _dt.timedelta(days=ahead)
+            result = _dt.datetime.combine(base, at, tzinfo=now.tzinfo)
+            if result <= now:
+                result += _dt.timedelta(weeks=1)
+            return result
+        base = now.date() + _dt.timedelta(days=1 if word == "tomorrow" else 0)
+        result = _dt.datetime.combine(base, at, tzinfo=now.tzinfo)
+        if word is None and result <= now:
+            result += _dt.timedelta(days=1)  # a bare time that has passed means tomorrow
+        return result
     try:
         parsed = _dt.datetime.fromisoformat(raw.strip())
     except ValueError:
@@ -453,6 +536,7 @@ PERSONAL_TOOLS = frozenset(
         "reminders.add",
         "reminders.list",
         "reminders.complete",
+        "reminders.snooze",
         "system.status",
         "shell.run",
     }
@@ -463,7 +547,8 @@ def _fmt_reminder(item: Mapping[str, Any]) -> str:
     due = item.get("due")
     when = _dt.datetime.fromisoformat(due).strftime("%a %d %b %H:%M") if due else "no time"
     mark = "done" if item.get("done") else "open"
-    return f"[{item['id']}] {item['text']} — {when} ({mark})"
+    repeat = f", {item['repeat']}" if item.get("repeat") else ""
+    return f"[{item['id']}] {item['text']} — {when} ({mark}{repeat})"
 
 
 def assistant_registry(
@@ -521,16 +606,23 @@ def assistant_registry(
             Tool(
                 "reminders.add",
                 "Add a reminder or to-do. 'due' accepts 'in 20 minutes', 'in 2 hours', "
-                "'today 18:30', 'tomorrow 09:00' or 'YYYY-MM-DD HH:MM'; omit for a plain to-do.",
+                "'today 18:30', 'tomorrow 9am', '5:30pm', 'friday 14:00', 'next monday', "
+                "'tonight' or 'YYYY-MM-DD HH:MM'; omit for a plain to-do. 'repeat' is "
+                "daily, weekdays, weekly or monthly and needs a due time.",
                 ToolRisk.EFFECTFUL,
                 (
                     ToolParam("text", str, "what to remember to do", max_length=300),
                     ToolParam("due", str, "when", required=False, max_length=40),
+                    ToolParam("repeat", str, "how often", required=False, max_length=10),
                 ),
                 lambda a: (
                     "added "
                     + _fmt_reminder(
-                        store.add_reminder(a["text"], parse_due(a["due"]) if a.get("due") else None)
+                        store.add_reminder(
+                            a["text"],
+                            parse_due(a["due"]) if a.get("due") else None,
+                            a.get("repeat"),
+                        )
                     )
                 ),
             ),
@@ -552,6 +644,16 @@ def assistant_registry(
                 ToolRisk.EFFECTFUL,
                 (ToolParam("id", str, "reminder id", max_length=16),),
                 lambda a: store.complete(a["id"]),
+            ),
+            Tool(
+                "reminders.snooze",
+                "Push a reminder back so it fires again later (default 10 minutes).",
+                ToolRisk.EFFECTFUL,
+                (
+                    ToolParam("id", str, "reminder id", max_length=16),
+                    ToolParam("minutes", int, "how long to snooze", required=False),
+                ),
+                lambda a: "snoozed " + _fmt_reminder(store.snooze(a["id"], a.get("minutes") or 10)),
             ),
         ]
         if not host_tools:
