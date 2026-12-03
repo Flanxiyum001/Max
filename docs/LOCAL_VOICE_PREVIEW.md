@@ -77,3 +77,12 @@ and interruption during synthesis and playback. Inference is CPU-first and
 prepares each full sentence before playback; it is not streaming TTS.
 No claim of real-time voice or actor likeness. The default launcher remains
 the rollback path.
+
+## Use Qwen speech in the normal app
+
+Add `MAX_LOCAL_TTS=qwen` to `.env` (plus `MAX_QWEN_MODEL_DIR` and the
+reference settings above if your files are not in the default places) and
+start MAX with `start-max.cmd` as usual. The launcher then also installs the
+`local-voice` packages into `.venv`; if they cannot install on that Python,
+MAX starts with the standard voice and says so. Settings in `.env` are passed
+to the speech worker, so they also apply when MAX starts with Windows.
