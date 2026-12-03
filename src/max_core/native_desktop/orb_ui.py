@@ -388,6 +388,7 @@ _ERRORS = {
 
 class OrbWindow(QWidget):
     open_dashboard = Signal()
+    brief_ready = Signal(str)
 
     def __init__(
         self,
@@ -497,6 +498,8 @@ class OrbWindow(QWidget):
         self._speak_poll = QTimer(self)
         self._speak_poll.setInterval(300)
         self._speak_poll.timeout.connect(self._poll_speaking)
+        self._brief_running = False
+        self.brief_ready.connect(self._on_brief)
         self._reminder_timer = QTimer(self)
         self._reminder_timer.setInterval(20_000)
         self._reminder_timer.timeout.connect(self._check_reminders)
@@ -532,10 +535,42 @@ class OrbWindow(QWidget):
             return
         due = session.due_reminders()
         if due:
-            self.orb.set_state(SPEAKING)
-            self._state_timer.start(4000)
-            self._show_answer("Reminder: " + " · ".join(item["text"] for item in due))
-            QApplication.beep()
+            self._announce("Reminder: " + " · ".join(item["text"] for item in due))
+            return
+        if not self._brief_running and hasattr(session, "morning_brief"):
+            self._brief_running = True
+
+            def compose() -> None:
+                try:
+                    text = session.morning_brief()
+                except Exception:
+                    text = None
+                self.brief_ready.emit(text or "")
+
+            threading.Thread(target=compose, name="max-morning-brief", daemon=True).start()
+
+    def _on_brief(self, text: str) -> None:
+        self._brief_running = False
+        if text and not self._closing:
+            self._announce(text)
+
+    def _announce(self, text: str) -> None:
+        """MAX speaks up on her own (reminders, morning brief): show, chime, speak."""
+        if self._closing or self._busy or self._pending_approval is not None:
+            return
+        self.orb.set_state(SPEAKING)
+        self._show_answer(text)
+        QApplication.beep()
+        spoken = False
+        try:
+            if self.ensure_voice() is not None:
+                spoken = self._speak(text)
+        except Exception:
+            spoken = False
+        if spoken:
+            self._speak_poll.start()
+        else:
+            self._state_timer.start(6000)
 
     def _set_activity(self, text: str | None, icon: str = "sparkles") -> None:
         if text:
