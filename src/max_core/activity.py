@@ -17,6 +17,7 @@ _LABELS = {
     "reminders.add": "Adding a reminder",
     "reminders.list": "Checking reminders",
     "reminders.complete": "Completing a reminder",
+    "reminders.snooze": "Snoozing a reminder",
     "shell.run": "Running a command",
     "system.status": "Checking this PC",
     "system.gpu": "Checking the GPU",
