@@ -123,7 +123,15 @@ def resolve_playwright_binary(env: Mapping[str, str] | None = None) -> str:
             raise PlaywrightMCPError("playwright_binary_not_found")
         return str(Path(override).resolve())
 
-    found = shutil.which("npx")
+    if env is None:
+        found = shutil.which("npx")
+    else:
+        path_env = (
+            next((v for k, v in env.items() if k.upper() == "PATH"), None)
+            if os.name == "nt"
+            else env.get("PATH")
+        )
+        found = shutil.which("npx", path=path_env) if path_env is not None else shutil.which("npx")
     if not found:
         raise PlaywrightMCPError("playwright_npx_not_found")
     return str(Path(found).resolve())

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -40,9 +41,15 @@ def workspace(tmp_path: Path) -> Path:
 def stub_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     bin_dir = tmp_path / "stub-bin"
     bin_dir.mkdir()
-    stub = bin_dir / "docker"
-    stub.write_text(_STUB_DOCKER, encoding="utf-8")
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if os.name == "nt":
+        script = bin_dir / "docker_stub.py"
+        script.write_text(_STUB_DOCKER, encoding="utf-8")
+        stub = bin_dir / "docker.cmd"
+        stub.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        stub = bin_dir / "docker"
+        stub.write_text(_STUB_DOCKER, encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     return stub
 
@@ -70,7 +77,7 @@ def make_executor(store: TaskStore, workspace: Path) -> tuple[LocalToolExecutor,
 def mounted_workspace(argv: list[str]) -> str:
     for index, part in enumerate(argv):
         if part == "-v":
-            return argv[index + 1].split(":")[0]
+            return argv[index + 1].removesuffix(":/work:rw")
     raise AssertionError("no mount found")
 
 
@@ -125,7 +132,7 @@ def test_execute_python_uses_hardened_docker_argv(
     assert argv[argv.index("-u") + 1] == "65534:65534"
     assert argv[argv.index("--tmpfs") + 1] == "/tmp:rw,size=8m,noexec,nodev,nosuid"
     assert argv[argv.index("-v") + 1].endswith(":/work:rw")
-    scratch = Path(argv[argv.index("-v") + 1].split(":")[0])
+    scratch = Path(argv[argv.index("-v") + 1].removesuffix(":/work:rw"))
     assert scratch.parent == workspace / ".max-scratch"
     assert argv[argv.index("python") :] == ["python", "-I", "-B", "/work/script.py"]
     assert not (workspace / ".max-scratch").exists()

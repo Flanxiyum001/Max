@@ -113,11 +113,11 @@ def allowlisted_stdio_connection(
     """Resolve the host allowlist once; a bare name may only denote an allowlisted path."""
     if not allowed_commands:
         raise StdioBridgeError("stdio_not_allowed")
-    candidates = {entry: entry for entry in allowed_commands}
+    candidates = {os.path.normcase(entry): entry for entry in allowed_commands}
     requested = _clean_text(command, 256)
-    resolved = candidates.get(requested or "")
+    resolved = candidates.get(os.path.normcase(requested)) if requested is not None else None
     if resolved is None and requested is not None and os.path.basename(requested) == requested:
-        resolved = candidates.get(os.path.basename(requested))
+        resolved = candidates.get(os.path.normcase(os.path.basename(requested)))
     if resolved is None:
         raise StdioBridgeError("stdio_command_not_allowed")
     return StdioMCPConnection(
@@ -137,7 +137,11 @@ def stdio_parameters(
         raise DiscoveryError("invalid_mcp_stdio_connection")
     source = os.environ if env_source is None else env_source
     keys = ENV_KEYS + _WINDOWS_ENV_KEYS if os.name == "nt" else ENV_KEYS
-    env = {key: source[key] for key in keys if key in source}
+    if os.name == "nt":
+        lookup = {k.upper(): v for k, v in source.items()}
+        env = {key: lookup[key.upper()] for key in keys if key.upper() in lookup}
+    else:
+        env = {key: source[key] for key in keys if key in source}
     return StdioServerParameters(
         command=connection.command,
         args=list(connection.args),

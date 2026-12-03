@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from max_core.mcp_stdio import (
     StdioMCPConnection,
     allowlisted_stdio_connection,
     discover_stdio_tools,
+    stdio_parameters,
 )
 from max_core.store import TaskStore
 from tests.stdio_fixture import write_stdio_fixture_server
@@ -200,3 +202,27 @@ def test_stateful_stdio_keeps_one_server_and_preserves_approval_gate(
             assert json.loads(done.output["result"])["calls"] == index
     finally:
         executor.close()
+
+
+def test_stdio_parameters_handles_windows_env_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = StdioMCPConnection("fixture", str(Path(sys.executable).resolve()), ())
+    with monkeypatch.context() as patched:
+        patched.setattr("max_core.mcp_stdio.os.name", "nt")
+        params = stdio_parameters(
+            conn,
+            env_source={"Path": "C:\\bin", "SystemRoot": "C:\\Windows", "SECRET": "nope"},
+        )
+    assert params.env == {"PATH": "C:\\bin", "SYSTEMROOT": "C:\\Windows"}
+
+
+def test_allowlisted_stdio_connection_case_insensitive_on_windows() -> None:
+    if os.name != "nt":
+        pytest.skip("Windows-only case-insensitive path matching")
+    pinned = r"C:\Program Files\nodejs\node.exe"
+    conn = allowlisted_stdio_connection(
+        "node",
+        r"c:/program files/nodejs/NODE.EXE",
+        (),
+        allowed_commands=(pinned,),
+    )
+    assert conn.command == pinned
