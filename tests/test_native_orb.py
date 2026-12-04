@@ -604,6 +604,15 @@ def test_qwen_settings_in_dotenv_reach_the_voice_worker(
     window.close()
 
 
+def test_orb_announces_finished_background_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _FakeSession()
+    session.due_reminders = lambda: []  # type: ignore[method-assign]
+    session.finished_tasks = lambda: ["Background task done. Three good options."]  # type: ignore[attr-defined]
+    app, window = _orb_with(monkeypatch, session)
+    window._check_reminders()
+    assert window.answer.text() == "Background task done. Three good options."
+
+
 class _FakeTranscriber:
     def __init__(self, text: str) -> None:
         self.text = text

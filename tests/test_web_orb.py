@@ -156,8 +156,8 @@ def test_approval_displays_full_arguments() -> None:
 def test_reminders_and_speech(web) -> None:  # type: ignore[no-untyped-def]
     client, _ = web
     login(client)
-    assert client.get("/api/reminders/due").json() == {"due": ["stretch"]}
-    assert client.get("/api/reminders/due").json() == {"due": []}
+    assert client.get("/api/reminders/due").json() == {"due": ["stretch"], "done": []}
+    assert client.get("/api/reminders/due").json() == {"due": [], "done": []}
     audio = client.post("/api/speak", json={"text": "Hello"})
     assert audio.headers["content-type"] == "audio/mpeg"
     assert audio.content == b"ID3en-IE-EmilyNeural"

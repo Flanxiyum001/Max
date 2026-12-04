@@ -903,7 +903,10 @@ def create_app(
         require(request)
         sess = session()
         items = sess.due_reminders() if sess is not None else []
-        return {"due": [item["text"] for item in items]}
+        finished = (
+            sess.finished_tasks() if sess is not None and hasattr(sess, "finished_tasks") else []
+        )
+        return {"due": [item["text"] for item in items], "done": finished}
 
     brief_lock = threading.Lock()
 
