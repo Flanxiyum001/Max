@@ -24,6 +24,8 @@ import httpx
 
 from max_core import journal
 from max_core.assistant_tools import AssistantStore, assistant_registry
+from max_core.auto_memory import enabled as auto_memory_enabled
+from max_core.auto_memory import learn, worth_checking
 from max_core.background import BackgroundTasks, announcement, task_tools
 from max_core.chat import request_factory
 from max_core.evolution import OutcomeLedger, evolution_tools, step_recorder
@@ -138,6 +140,7 @@ class SessionOptions:
     archive_sessions: bool = False
     tv_env: Mapping[str, str] | None = None
     owner_title: str = "boss"  # MAX_OWNER_TITLE: how MAX addresses the owner
+    auto_memory: bool = True  # MAX_AUTO_MEMORY: learn lasting facts from conversation
     journal_device: str | None = None  # MAX_JOURNAL: device name for the journal, or off
 
     @classmethod
@@ -160,6 +163,7 @@ class SessionOptions:
             archive_sessions=_yes(env, "MAX_ARCHIVE_SESSIONS"),
             tv_env={k: v for k, v in env.items() if k.startswith("MAX_TV_")},
             owner_title=_owner_title(env),
+            auto_memory=auto_memory_enabled(env),
             journal_device=(
                 None
                 if env.get("MAX_JOURNAL", "on").strip().lower() in {"off", "no", "0"}
@@ -216,6 +220,8 @@ class AssistantSession:
         self.is_cloud = settings.spec.inference_destination == InferenceDestination.CLOUD
         self.store = AssistantStore(options.data_dir)
         self._owner_title = options.owner_title
+        self._auto_memory = options.auto_memory
+        self._learning = threading.Lock()  # one background memory pass at a time
         self._journal_device = options.journal_device
         self._magnitude = settings.spec.provider_id == MAGNITUDE_PROVIDER
         self._mcp_core = None if self._magnitude else mcp_core
@@ -563,11 +569,38 @@ class AssistantSession:
             *self._github_connector.tools_for_session(),
         )
 
-    def _system(self) -> list[ChatMessage]:
+    def _learn_in_background(self, text: str) -> None:
+        """Pick lasting facts out of the owner's message without delaying the reply."""
+        if not (self._auto_memory and "memory.remember" in {t.name for t in self.registry}):
+            return
+        if not worth_checking(text) or not self._learning.acquire(blocking=False):
+            return
+
+        def run() -> None:
+            try:
+                saved = learn(text, self.store, self.complete)
+                if saved:
+                    log.info("auto memory: saved %d fact(s)", len(saved))
+            except Exception:
+                log.warning("auto memory pass failed", exc_info=True)
+            finally:
+                self._learning.release()
+
+        threading.Thread(target=run, name="max-auto-memory", daemon=True).start()
+
+    def _system(self, query: str = "") -> list[ChatMessage]:
         now = _dt.datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M %Z")
         intro = (
-            assistant_style(self._owner_title) + f" Current local time: {now}. For anything "
-            "you should remember long-term about the owner, use memory.remember."
+            assistant_style(self._owner_title)
+            + f" Current local time: {now}. "
+            + (
+                "Lasting facts about the owner are saved automatically after each turn; "
+                "call memory.remember only when the owner explicitly asks you to remember "
+                "something."
+                if self._auto_memory
+                else "For anything you should remember long-term about the owner, use "
+                "memory.remember."
+            )
         )
         messages = [persona_message()] if self.settings.persona_enabled else []
         if self._magnitude:
@@ -590,7 +623,11 @@ class AssistantSession:
                     )
                 )
         if "memory.recall" in names:
-            facts = self.store.recall("", limit=15)
+            # Facts related to what was just said, then the most recent ones.
+            facts = self.store.recall(query, limit=10) if query else []
+            seen = {f.get("id") for f in facts}
+            facts += [f for f in self.store.recall("", limit=15) if f.get("id") not in seen]
+            facts = facts[:25]
             if facts:
                 messages.append(
                     ChatMessage(
@@ -615,12 +652,13 @@ class AssistantSession:
         *,
         approve: ApproveFn | None = None,
         on_step: Callable[[ToolStep], None] | None = None,
+        learn_from: bool = True,
         record: bool = True,
     ) -> LoopResult:
         """Blocking; safe to call from any non-loop thread. One turn at a time.
 
-        ``record=False`` for prompts the host wrote (e.g. the morning brief): the
-        journal only records the owner's own conversations.
+        ``learn_from=False`` / ``record=False`` for prompts the host wrote (e.g. the
+        morning brief): automatic memory and the journal only use the owner's own words.
         """
         text = text.strip()[:20_000]
         if not text:
@@ -630,7 +668,7 @@ class AssistantSession:
         with self._lock:
             self._refresh_all_mcp_tools()
             self.history.append(ChatMessage("user", text))
-            messages = self._system() + self.history[-MAX_HISTORY:]
+            messages = self._system(text) + self.history[-MAX_HISTORY:]
             base = self.settings.spec.model_id
             plan: list[tuple[TrialSettings, str]] = []
             if kind == "code" and self.code_settings is not None:
@@ -677,6 +715,9 @@ class AssistantSession:
                 self.history.pop()
                 return result
             self.history.append(ChatMessage("assistant", result.answer[:20_000]))
+            remembered = any(s.tool_name.startswith("memory.") for s in result.steps)
+            if learn_from and not remembered and result.stopped_reason != "model_failed":
+                self._learn_in_background(text)
             if record and self._journal_device and result.stopped_reason != "model_failed":
                 journal.record(
                     self.store.dir,
@@ -824,7 +865,10 @@ class AssistantSession:
             reminders = []
         # Reads only: any tool that needs approval is refused without asking.
         result = self.ask(
-            brief_prompt(reminders, now_in_zone(settings)), approve=lambda *_: False, record=False
+            brief_prompt(reminders, now_in_zone(settings)),
+            approve=lambda *_: False,
+            learn_from=False,
+            record=False,
         )
         answer = (result.answer or "").strip()
         return answer or None

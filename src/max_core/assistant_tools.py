@@ -77,7 +77,7 @@ class AssistantStore:
         os.replace(tmp, self._path(name))
 
     # memory ---------------------------------------------------------------
-    def remember(self, fact: str) -> str:
+    def remember(self, fact: str, source: str = "owner") -> str:
         fact = " ".join(fact.split())
         if not fact:
             raise ToolError("empty_fact")
@@ -88,9 +88,27 @@ class AssistantStore:
             if len(items) >= 2_000:
                 raise ToolError("memory_full")
             item_id = uuid.uuid4().hex[:8]
-            items.append({"id": item_id, "fact": fact, "created": _now().isoformat()})
+            item = {"id": item_id, "fact": fact, "created": _now().isoformat()}
+            if source != "owner":
+                item["source"] = source
+            items.append(item)
             self._save("memory", items)
         return f"remembered (id {item_id})"
+
+    def replace(self, item_id: str, fact: str) -> str:
+        """Update a fact in place (e.g. the owner moved city)."""
+        fact = " ".join(fact.split())
+        if not fact:
+            raise ToolError("empty_fact")
+        with self._lock:
+            items = self._load("memory")
+            for item in items:
+                if item.get("id") == item_id:
+                    item["fact"] = fact
+                    item["updated"] = _now().isoformat()
+                    self._save("memory", items)
+                    return "updated"
+        raise ToolError("not_found")
 
     def recall(self, query: str = "", limit: int = 20) -> list[dict[str, Any]]:
         words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
