@@ -67,6 +67,18 @@ HARNESS_PLANNING_PROMPT = (
     "your final edit, and report only observed results."
 )
 
+ASSISTANT_WORKFLOW_PROMPT = (
+    "How to work:\n"
+    "1. Act, don't narrate: use your tools straight away for anything you can do or "
+    "look up, following the owner's exact details.\n"
+    "2. Simple requests need no plan. For requests with several steps, call "
+    "`plan.update` once with short steps, then work through them.\n"
+    "3. Ask for independent lookups together in one step; they run in parallel.\n"
+    "4. If a tool fails, read the recovery hint and try one sensible alternative "
+    "before giving up; say plainly what could not be done.\n"
+    "5. Before saying something is done, check the tool results actually show it."
+)
+
 StoppedReason = Literal[
     "answered",
     "step_limit",
@@ -335,6 +347,7 @@ class MaxHarness:
         on_step: Callable[[ToolStep], None] | None = None,
         verify: VerifierFn | None = None,
         enable_planning: bool = True,
+        planning_prompt: str = HARNESS_PLANNING_PROMPT,
         enable_self_prompt: bool = True,
         require_plan_and_self_prompt: bool = False,
         native_tools: bool = False,
@@ -350,6 +363,7 @@ class MaxHarness:
         self._on_step = on_step
         self._verify = verify
         self._enable_planning = enable_planning
+        self._planning_prompt = planning_prompt
         self._enable_self_prompt = enable_self_prompt
         self._require_plan_and_self_prompt = require_plan_and_self_prompt
         self._pending_images: tuple[bytes, ...] = ()
@@ -412,6 +426,37 @@ class MaxHarness:
             return None, "tool_timeout"
         except Exception:
             return None, "tool_failed"
+
+    async def _parallel_reads(
+        self,
+        batch: Sequence[tuple[str, object]],
+        run_registry: ToolRegistry,
+        failures: Any,
+        used: int,
+        report: HarnessReport,
+        deadline_at: float,
+    ) -> dict[int, str]:
+        """Run a step's tool calls concurrently when ALL of them only read.
+
+        Anything effectful (which needs the owner's approval) keeps the strict
+        one-at-a-time order, so this never changes what gets approved or done.
+        """
+        if len(batch) < 2 or used + len(batch) > self._budget.max_tool_calls:
+            return {}
+        for name, arguments in batch:
+            tool = run_registry.get(name)
+            if (
+                tool is None
+                or self._registry.get(name) is not tool
+                or tool.risk != ToolRisk.READ_ONLY
+                or failures.blocked(name, arguments)
+            ):
+                return {}
+        self._emit(report, HarnessPhase.EXECUTE, "tools.parallel")
+        results = await asyncio.gather(
+            *(self._execute_tool(n, a, report, deadline_at) for n, a in batch)
+        )
+        return dict(enumerate(results))
 
     async def _execute_tool(
         self,
@@ -652,7 +697,7 @@ class MaxHarness:
         if prompt:
             system.append(ChatMessage("system", prompt))
         if self._enable_planning and len(run_registry) > 0:
-            system.append(ChatMessage("system", HARNESS_PLANNING_PROMPT))
+            system.append(ChatMessage("system", self._planning_prompt))
         scratch: list[ChatMessage] = []
         self._emit(report, HarnessPhase.PLAN, "plan.ready")
 
@@ -729,7 +774,11 @@ class MaxHarness:
 
             outputs: list[str] = []
             per_call: list[str] = []  # one result per call, for native tool messages
-            for name, arguments in calls[: self._budget.max_calls_per_step]:
+            batch = calls[: self._budget.max_calls_per_step]
+            prefetched = await self._parallel_reads(
+                batch, run_registry, failures, total_tool_calls, report, deadline_at
+            )
+            for index, (name, arguments) in enumerate(batch):
                 if total_tool_calls >= self._budget.max_tool_calls:
                     report.stopped_reason = "tool_budget"
                     report.answer = "I reached the tool-call budget for this turn."
@@ -775,7 +824,9 @@ class MaxHarness:
                     self._emit(report, HarnessPhase.RECOVER, "loop.blocked")
                     return report
                 before = len(report.steps)
-                payload = await self._execute_tool(name, arguments, report, deadline_at)
+                payload = prefetched.get(index) or await self._execute_tool(
+                    name, arguments, report, deadline_at
+                )
                 failure = json.loads(payload).get("error")
                 if (
                     failure is not None

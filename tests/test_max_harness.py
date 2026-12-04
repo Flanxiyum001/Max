@@ -459,3 +459,83 @@ def test_harness_research_plan_self_prompt_and_guardrail(tmp_path: Path) -> None
         for m in gw.requests[-1].messages
         if m.role == "system"
     )
+
+
+def _slow_reader(reg: ToolRegistry, name: str, active: list[int], peak: list[int]) -> None:
+    import threading
+    import time
+
+    lock = threading.Lock()
+
+    def handler(_args: Any) -> str:
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.2)
+        with lock:
+            active[0] -= 1
+        return f"{name}-ok"
+
+    reg.register(
+        Tool(name=name, description=name, risk=ToolRisk.READ_ONLY, params=(), handler=handler)
+    )
+
+
+def test_read_only_calls_in_one_step_run_in_parallel() -> None:
+    reg = ToolRegistry()
+    active, peak = [0], [0]
+    for name in ("weather.now", "calendar.today", "news.top"):
+        _slow_reader(reg, name, active, peak)
+    calls = "".join(
+        f'<tool_call>{{"name": "{n}", "arguments": {{}}}}</tool_call>'
+        for n in ("weather.now", "calendar.today", "news.top")
+    )
+    gw = FakeGateway([calls, "All three checked."])
+    report = asyncio.run(MaxHarness(gw, reg).run([ChatMessage("user", "brief me")], _make_request))
+    assert report.answer == "All three checked."
+    done = [s.tool_name for s in report.steps if s.status == "executed"]
+    assert sorted(done) == ["calendar.today", "news.top", "weather.now"]
+    assert peak[0] > 1
+
+
+def test_effectful_call_keeps_batch_sequential() -> None:
+    reg = ToolRegistry()
+    active, peak = [0], [0]
+    _slow_reader(reg, "weather.now", active, peak)
+    reg.register(
+        Tool(
+            name="notes.add",
+            description="add",
+            risk=ToolRisk.EFFECTFUL,
+            params=(),
+            handler=lambda _a: "added",
+        )
+    )
+    calls = (
+        '<tool_call>{"name": "weather.now", "arguments": {}}</tool_call>'
+        '<tool_call>{"name": "notes.add", "arguments": {}}</tool_call>'
+    )
+    gw = FakeGateway([calls, "ok"])
+    report = asyncio.run(
+        MaxHarness(gw, reg, approve=lambda *_a: False).run(
+            [ChatMessage("user", "x")], _make_request
+        )
+    )
+    assert peak[0] == 1
+    executed = [s.tool_name for s in report.steps if s.status == "executed"]
+    assert executed == ["weather.now"]
+
+
+def test_planning_prompt_is_configurable() -> None:
+    from max_core.harness import ASSISTANT_WORKFLOW_PROMPT
+
+    gw = FakeGateway(["hi"])
+    reg = ToolRegistry()
+    _slow_reader(reg, "weather.now", [0], [0])
+    asyncio.run(
+        MaxHarness(gw, reg, planning_prompt=ASSISTANT_WORKFLOW_PROMPT).run(
+            [ChatMessage("user", "hello")], _make_request
+        )
+    )
+    sent = " ".join(m.content for m in gw.requests[0].messages)
+    assert "Act, don't narrate" in sent
