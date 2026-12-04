@@ -602,6 +602,10 @@ class OrbWindow(QWidget):
         if due:
             self._announce("Reminder: " + " · ".join(item["text"] for item in due))
             return
+        finished = session.finished_tasks() if hasattr(session, "finished_tasks") else []
+        if finished:
+            self._announce(" ".join(finished))
+            return
         if not self._brief_running and hasattr(session, "morning_brief"):
             self._brief_running = True
 

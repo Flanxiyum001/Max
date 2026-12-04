@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import httpx
 
 from max_core.assistant_tools import AssistantStore, assistant_registry
+from max_core.background import BackgroundTasks, announcement, task_tools
 from max_core.chat import request_factory
 from max_core.evolution import OutcomeLedger, evolution_tools, step_recorder
 from max_core.gateway import ChatMessage, Gateway, GatewayError, HTTPAdapter, InferenceDestination
@@ -175,6 +176,10 @@ def assistant_style(title: str) -> str:
     )
 
 
+def _yes_env(name: str) -> bool:
+    return os.environ.get(name, "yes").strip().lower() not in {"no", "off", "0", "false"}
+
+
 class AssistantSession:
     def __init__(
         self,
@@ -278,6 +283,11 @@ class AssistantSession:
                     on_outcome=ledger.record if ledger is not None else None,
                 )
                 self.jobs.start()
+            self.tasks: BackgroundTasks | None = None
+            if _yes_env("MAX_BACKGROUND_TASKS"):
+                self.tasks = BackgroundTasks(options.data_dir, self._background_turn)
+                for tool in task_tools(self.tasks):
+                    self.registry.register(tool)
             if mcp_core is not None or github_connector is not None:
                 self._refresh_all_mcp_tools()
         self.history: list[ChatMessage] = []
@@ -769,6 +779,33 @@ class AssistantSession:
         answer = (result.answer or "").strip()
         return answer or None
 
+    def _background_turn(self, task: str) -> str:
+        """One background task: a read-only tool loop, run off the conversation."""
+        messages = self._system() + [
+            ChatMessage(
+                "user",
+                "Background task from the owner (work it through with your tools, then "
+                "give a short report for them to hear: 2 to 4 sentences, no lists or "
+                "markdown). You can only read and look things up; if something needs "
+                "doing, say what you'd do and that it needs their go-ahead. Task:\n" + task,
+            )
+        ]
+        model = self.routes.get(classify(task), self.settings.spec.model_id)
+        result = self._run(model, messages, lambda *_: False, None, settings=self.settings)
+        if result.stopped_reason == "model_failed":
+            raise RuntimeError(result.error_code or "model_failed")
+        return result.answer
+
+    def finished_tasks(self) -> list[str]:
+        """Announcements for background tasks that just finished."""
+        tasks = getattr(self, "tasks", None)
+        if tasks is None:
+            return []
+        try:
+            return [announcement(item) for item in tasks.pop_finished()]
+        except Exception:
+            return []
+
     def due_reminders(self) -> list[dict[str, Any]]:
         if "reminders.list" not in {t.name for t in self.registry}:
             return []
@@ -783,6 +820,9 @@ class AssistantSession:
         jobs = getattr(self, "jobs", None)
         if jobs is not None:
             jobs.stop()
+        tasks = getattr(self, "tasks", None)
+        if tasks is not None:
+            tasks.close()
         asyncio.run_coroutine_threadsafe(self._client.aclose(), self._loop).result(timeout=5)
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=5)
