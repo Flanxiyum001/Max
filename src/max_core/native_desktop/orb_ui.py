@@ -606,6 +606,10 @@ class OrbWindow(QWidget):
         if finished:
             self._announce(" ".join(finished))
             return
+        nudges = session.suggestions() if hasattr(session, "suggestions") else []
+        if nudges:
+            self._announce(" ".join(nudges))
+            return
         if not self._brief_running and hasattr(session, "morning_brief"):
             self._brief_running = True
 
