@@ -29,7 +29,12 @@ from max_core.chat import request_factory
 from max_core.evolution import OutcomeLedger, evolution_tools, step_recorder
 from max_core.gateway import ChatMessage, Gateway, GatewayError, HTTPAdapter, InferenceDestination
 from max_core.gateway_trial import TrialSettings
-from max_core.harness import HarnessReport, MaxHarness
+from max_core.harness import (
+    ASSISTANT_WORKFLOW_PROMPT,
+    HARNESS_PLANNING_PROMPT,
+    HarnessReport,
+    MaxHarness,
+)
 from max_core.jobs import JobRunner, JobStore, job_tools
 from max_core.local_config import load_dotenv_into_mapping
 from max_core.magnitude import PROVIDER_ID as MAGNITUDE_PROVIDER
@@ -647,7 +652,12 @@ class AssistantSession:
             try:
                 for chosen, model in plan:
                     result = self._run(
-                        model, messages, approve, _mcp_aware_on_step, settings=chosen
+                        model,
+                        messages,
+                        approve,
+                        _mcp_aware_on_step,
+                        settings=chosen,
+                        kind=kind,
                     )
                     result.model = model
                     if result.stopped_reason != "model_failed":
@@ -711,6 +721,7 @@ class AssistantSession:
         on_step: Callable[[ToolStep], None] | None,
         *,
         settings: TrialSettings | None = None,
+        kind: str = "chat",
     ) -> LoopResult:
         spec = dataclasses.replace((settings or self.settings).spec, model_id=model)
         gateway = Gateway((spec,), HTTPAdapter(self._client))
@@ -741,6 +752,9 @@ class AssistantSession:
             self.registry,
             approve=approve,
             on_step=on_step,
+            planning_prompt=(
+                HARNESS_PLANNING_PROMPT if kind == "code" else ASSISTANT_WORKFLOW_PROMPT
+            ),
             **self._native_kwargs(),
         )
         future = asyncio.run_coroutine_threadsafe(harness.run(messages, self._make), self._loop)
