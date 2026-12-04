@@ -1,8 +1,9 @@
 """Keep MAX's state in the private Max-memory GitHub repo.
 
 The web orb runs on a free host whose disk is wiped on every restart. This
-syncs MAX's small state files (memory, reminders, notes, jobs, contacts,
-lessons) to ``state/web/`` in the owner's private repo:
+syncs MAX's state files (memory, owner profile, reminders, notes, jobs,
+background tasks, contacts, lessons and a monthly conversation journal per
+device) to ``state/web/`` in the owner's private repo:
 
 * at startup, files in the repo are downloaded into the data dir (repo wins);
 * while running, a background thread uploads any file that changed;
@@ -21,6 +22,7 @@ never overwrites the repo.
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import json
 import logging
@@ -44,8 +46,21 @@ PATTERNS = (
     "jobs.sqlite3",
     "comms.sqlite3",
     "evolution.sqlite3",
+    "profile.json",
+    "tasks.json",
+    "brief-last.txt",
+    "journal-*.md",
 )
 MAX_FILE_BYTES = 900_000  # GitHub contents API limit is 1 MB
+
+
+def synced(name: str) -> bool:
+    """Only allowlisted state files (exact names or the journal pattern)."""
+    return (
+        "/" not in name
+        and not name.startswith(".")
+        and any(fnmatch.fnmatchcase(name, pattern) for pattern in PATTERNS)
+    )
 
 
 class MemoryRepoSync:
@@ -153,7 +168,7 @@ class MemoryRepoSync:
                 name = str(entry.get("name", ""))
                 if entry.get("type") != "file" or "/" in name or name.startswith("."):
                     continue
-                if name not in PATTERNS:
+                if not synced(name):
                     continue
                 item = self._get(client, f"{PREFIX}/{name}")
                 if not item or item.get("encoding") != "base64":
@@ -178,7 +193,7 @@ class MemoryRepoSync:
             for entry in listing if isinstance(listing, list) else []:
                 name = str(entry.get("name", ""))
                 repo_path = f"{PREFIX}/{name}"
-                if entry.get("type") != "file" or name not in PATTERNS:
+                if entry.get("type") != "file" or not synced(name):
                     continue
                 if self._shas.get(repo_path) == str(entry.get("sha")):
                     continue
