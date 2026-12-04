@@ -26,6 +26,8 @@ from max_core import journal
 from max_core.assistant_tools import AssistantStore, assistant_registry
 from max_core.auto_memory import enabled as auto_memory_enabled
 from max_core.auto_memory import learn, worth_checking
+from max_core.awareness import Awareness
+from max_core.awareness import enabled as awareness_enabled
 from max_core.background import BackgroundTasks, announcement, task_tools
 from max_core.chat import request_factory
 from max_core.evolution import OutcomeLedger, evolution_tools, step_recorder
@@ -142,6 +144,7 @@ class SessionOptions:
     owner_title: str = "boss"  # MAX_OWNER_TITLE: how MAX addresses the owner
     auto_memory: bool = True  # MAX_AUTO_MEMORY: learn lasting facts from conversation
     journal_device: str | None = None  # MAX_JOURNAL: device name for the journal, or off
+    awareness: bool = True  # MAX_AWARENESS: foreground app, what's next, proactive nudges
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> SessionOptions:
@@ -169,6 +172,7 @@ class SessionOptions:
                 if env.get("MAX_JOURNAL", "on").strip().lower() in {"off", "no", "0"}
                 else journal.device_name(env)
             ),
+            awareness=awareness_enabled(env),
         )
 
 
@@ -223,6 +227,10 @@ class AssistantSession:
         self._auto_memory = options.auto_memory
         self._learning = threading.Lock()  # one background memory pass at a time
         self._journal_device = options.journal_device
+        # Only where MAX runs on the owner's own PC (not the web orb, not coding-only).
+        self.awareness: Awareness | None = (
+            Awareness() if options.awareness and options.host_tools and not self.is_cloud else None
+        )
         self._magnitude = settings.spec.provider_id == MAGNITUDE_PROVIDER
         self._mcp_core = None if self._magnitude else mcp_core
         self._github_connector = None if self._magnitude else github_connector
@@ -622,6 +630,15 @@ class AssistantSession:
                         + profile,
                     )
                 )
+        if self.awareness is not None and not self._magnitude:
+            try:
+                note = self.awareness.context(
+                    _dt.datetime.now().astimezone(), self.store.reminders()
+                )
+            except Exception:
+                note = ""
+            if note:
+                messages.append(ChatMessage("system", note))
         if "memory.recall" in names:
             # Facts related to what was just said, then the most recent ones.
             facts = self.store.recall(query, limit=10) if query else []
@@ -897,6 +914,22 @@ class AssistantSession:
             return []
         try:
             return [announcement(item) for item in tasks.pop_finished()]
+        except Exception:
+            return []
+
+    def suggestions(self) -> list[str]:
+        """Proactive nudges (heads-up before reminders, breaks, late night)."""
+        if self.awareness is None:
+            return []
+        try:
+            reminders = (
+                self.store.reminders()
+                if "reminders.list" in {t.name for t in self.registry}
+                else []
+            )
+            return self.awareness.suggestions(
+                _dt.datetime.now().astimezone(), reminders, self._owner_title
+            )
         except Exception:
             return []
 
