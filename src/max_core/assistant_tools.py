@@ -599,6 +599,8 @@ PERSONAL_TOOLS = frozenset(
         "reminders.list",
         "reminders.complete",
         "reminders.snooze",
+        "profile.view",
+        "profile.update",
         "system.status",
         "shell.run",
     }
@@ -640,6 +642,9 @@ def assistant_registry(
     personal = not cloud or cloud_personal_tools
     tools: list[Tool] = []
     if personal:
+        from max_core.profile import OwnerProfile, profile_tools
+
+        tools += profile_tools(OwnerProfile(data_dir))
         tools += [
             Tool(
                 "memory.remember",
