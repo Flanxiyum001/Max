@@ -944,6 +944,7 @@ def create_app(
             raise HTTPException(409, error.code) from None
         finally:
             self_plan_lock.release()
+
     @app.post("/api/job/{job_id}/stepup")
     def stepup_options(job_id: str, request: Request) -> Response:
         """Passkey challenge bound to this session, job and pending approval id."""
