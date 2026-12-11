@@ -248,6 +248,14 @@ class AssistantSession:
         self.route_stats: route_stats.RouteStats | None = (
             route_stats.RouteStats() if route_stats.enabled(merged_environment()) else None
         )
+        from max_core.tool_timeline import ToolTimeline
+
+        # Durable, argument-free record of every tool step (issue #50).
+        self.tool_timeline: ToolTimeline | None = (
+            None
+            if merged_environment().get("MAX_TOOL_TIMELINE", "").strip().lower() == "off"
+            else ToolTimeline(options.data_dir)
+        )
         self.is_cloud = settings.spec.inference_destination == InferenceDestination.CLOUD
         self.store = AssistantStore(options.data_dir)
         self._owner_title = options.owner_title
@@ -350,6 +358,13 @@ class AssistantSession:
                 self.tasks = BackgroundTasks(options.data_dir, self._background_turn)
                 for tool in task_tools(self.tasks):
                     self.registry.register(tool)
+            if options.host_tools and not self.is_cloud and os.environ.get("MAX_CODING_REPOS"):
+                from max_core.coding_task import CodingTasks, allowed_repos, coding_task_tools
+
+                repos = allowed_repos(os.environ)
+                if repos:
+                    for tool in coding_task_tools(CodingTasks(options.data_dir, repos)):
+                        self.registry.register(tool)
             if "memory.recall" in {t.name for t in self.registry}:
                 self.calendar = CalendarFeed.from_env(os.environ)
                 if self.calendar is not None:
@@ -866,6 +881,9 @@ class AssistantSession:
     ) -> LoopResult:
         spec = dataclasses.replace((settings or self.settings).spec, model_id=model)
         gateway = Gateway((spec,), HTTPAdapter(self._client))
+        timeline = getattr(self, "tool_timeline", None)
+        if timeline is not None:
+            on_step = timeline.recorder(on_step)
         ledger = getattr(self, "evolution", None)
         if ledger is not None:
             on_step = step_recorder(ledger, on_step)
@@ -980,6 +998,35 @@ class AssistantSession:
         )
         answer = (result.answer or "").strip()
         return answer or None
+
+    def end_of_day_draft(self, owner_words: str, env: Mapping[str, str] | None = None) -> str:
+        """Owner-started check-in: a read-only DRAFT; nothing is saved here."""
+        from max_core.proactive import closeout_prompt, now_in_zone
+
+        settings = merged_environment(env)
+        try:
+            reminders = (
+                self.store.reminders()
+                if "reminders.list" in {t.name for t in self.registry}
+                else []
+            )
+        except Exception:
+            reminders = []
+        result = self.ask(
+            closeout_prompt(owner_words, reminders, now_in_zone(settings)),
+            approve=lambda *_: False,  # reads only; anything effectful is refused
+            learn_from=False,
+            record=False,
+        )
+        return (result.answer or "").strip()
+
+    def save_end_of_day(self, approved_draft: str, env: Mapping[str, str] | None = None) -> bool:
+        """Store the draft the owner explicitly approved. Called by host code only."""
+        from max_core.proactive import now_in_zone, save_closeout
+
+        return save_closeout(
+            self.options.data_dir, approved_draft, now_in_zone(merged_environment(env))
+        )
 
     def _background_turn(self, task: str) -> str:
         """One background task: a read-only tool loop, run off the conversation."""

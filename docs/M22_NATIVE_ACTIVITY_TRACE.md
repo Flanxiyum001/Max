@@ -63,3 +63,21 @@ separate**, including focus, resize and responsiveness.
 
 Rollback: revert the pure view, Qt/backend changes, tests and this document.
 No schema change, credential, network listener or external effect.
+
+## Durable tool-call timeline (issue #50, first slice)
+
+`max_core.tool_timeline.ToolTimeline` turns the tool loop's display-safe steps
+(`proposed`, `denied`, `failed`, `executed`) into an append-only
+`tool-timeline.jsonl` in the data folder: sequence number, time, MAX session id,
+turn id, tool name, status, fixed error code (anything else becomes `other`)
+and, for outcomes, milliseconds since the call was proposed (approval wait
+included). No arguments, results, prompts or model text: `ToolStep` doesn't
+carry them. Entries come only from the host's tool loop, never from model text.
+About 2 MB, older half dropped when full. On by default;
+`MAX_TOOL_TIMELINE=off` disables it. Web: `GET /api/tool-timeline?after=<seq>`
+pages through it, so a client can resume after a crash.
+
+Still open in #50: the isolated coding executor (repo-allowlisted worktrees,
+filesystem/network policy, resource limits, patch -> tests -> diff preview ->
+owner-authorized draft PR), independent verification events, cancellation
+events, a native UI view, and the adversarial and real-device tests.

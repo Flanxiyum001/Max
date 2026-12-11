@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from max_core.gateway.privacy_guard import SPOKEN_PLACEHOLDER, redact_high_confidence_secrets
+
 _CODE_BLOCK = re.compile(r"```.*?(```|$)", re.S)
 _INLINE_CODE = re.compile(r"`([^`\n]{0,80})`")
 _LINK = re.compile(r"\[([^\]]{1,200})\]\((?:[^)\s]{1,2000})\)")
@@ -31,7 +33,9 @@ def speakable(text: str) -> str:
     """Plain, speakable sentences; empty when nothing is left to say."""
     if not isinstance(text, str):
         return ""
-    out = _CODE_BLOCK.sub(" I've put the code on screen. ", text)
+    # Never read a credential aloud (room, recordings, cloud voices); issue #41.
+    out, _ = redact_high_confidence_secrets(text, f" {SPOKEN_PLACEHOLDER}. ")
+    out = _CODE_BLOCK.sub(" I've put the code on screen. ", out)
     out = _LINK.sub(r"\1", out)
     out = _URL.sub("the link on screen", out)
     out = _INLINE_CODE.sub(r"\1", out)
