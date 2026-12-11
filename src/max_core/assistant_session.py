@@ -942,6 +942,35 @@ class AssistantSession:
         answer = (result.answer or "").strip()
         return answer or None
 
+    def end_of_day_draft(self, owner_words: str, env: Mapping[str, str] | None = None) -> str:
+        """Owner-started check-in: a read-only DRAFT; nothing is saved here."""
+        from max_core.proactive import closeout_prompt, now_in_zone
+
+        settings = merged_environment(env)
+        try:
+            reminders = (
+                self.store.reminders()
+                if "reminders.list" in {t.name for t in self.registry}
+                else []
+            )
+        except Exception:
+            reminders = []
+        result = self.ask(
+            closeout_prompt(owner_words, reminders, now_in_zone(settings)),
+            approve=lambda *_: False,  # reads only; anything effectful is refused
+            learn_from=False,
+            record=False,
+        )
+        return (result.answer or "").strip()
+
+    def save_end_of_day(self, approved_draft: str, env: Mapping[str, str] | None = None) -> bool:
+        """Store the draft the owner explicitly approved. Called by host code only."""
+        from max_core.proactive import now_in_zone, save_closeout
+
+        return save_closeout(
+            self.options.data_dir, approved_draft, now_in_zone(merged_environment(env))
+        )
+
     def _background_turn(self, task: str) -> str:
         """One background task: a read-only tool loop, run off the conversation."""
         messages = self._system() + [
