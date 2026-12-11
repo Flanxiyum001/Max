@@ -269,3 +269,63 @@ def test_re_request_allowed_after_first_grant_expires(store: TaskStore) -> None:
         row.expires_at = utc_now() - timedelta(seconds=1)
     second = service.request(scope, proposal(task.id))
     assert second.id != grant.id
+
+
+def _outcomes(store: TaskStore, task_id: str) -> list[tuple[str, str]]:
+    with Session(store.engine) as session:
+        rows = session.scalars(
+            select(TrustAudit).where(
+                TrustAudit.task_id == task_id, TrustAudit.action == "execute_outcome"
+            )
+        ).all()
+        return [(row.decision, row.reason) for row in rows]
+
+
+def test_consumed_execution_journals_success_without_arguments(store: TaskStore) -> None:
+    """Issue #32: every effect that ran is in the audit trail, not just failures."""
+    task, _ = store.create("owner", "Audit success", "trust-outcome-ok")
+    service = TrustService(store.engine)
+    scope = context(task.id)
+    grant = service.request(scope, proposal(task.id))
+    service.decide("owner", grant.id, True)
+    assert service.consume_and_execute(scope, grant.id, proposal(task.id), lambda a: "ok") == "ok"
+    assert _outcomes(store, task.id) == [("allow", "tool_execution_completed")]
+    with Session(store.engine) as session:
+        stored = [
+            (r.action, r.decision, r.reason)
+            for r in session.scalars(select(TrustAudit).where(TrustAudit.task_id == task.id))
+        ]
+    assert "Audit success" not in str(stored) and "ok" not in {r for _, _, r in stored}
+
+
+class _CodedError(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (_CodedError("mcp_call_timeout"), "mcp_call_timeout"),
+        (_CodedError("Bearer sk-SECRET leaked"), "tool_execution_failed"),
+        (RuntimeError("raw upstream text"), "tool_execution_failed"),
+    ],
+)
+def test_failed_execution_journals_only_safe_codes(
+    store: TaskStore, error: Exception, reason: str
+) -> None:
+    task, _ = store.create(
+        "owner", "Audit failure", "trust-outcome-" + reason[:20] + str(id(error))
+    )
+    service = TrustService(store.engine)
+    scope = context(task.id)
+    grant = service.request(scope, proposal(task.id))
+    service.decide("owner", grant.id, True)
+
+    def boom(_args: dict[str, object]) -> str:
+        raise error
+
+    with pytest.raises(type(error)):
+        service.consume_and_execute(scope, grant.id, proposal(task.id), boom)
+    assert _outcomes(store, task.id) == [("error", reason)]
