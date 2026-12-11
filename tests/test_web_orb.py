@@ -561,3 +561,52 @@ def test_orb_transcript_has_separate_scrollable_keyboard_accessible_lane(web) ->
     assert "hh * 0.29" in js
     assert "answerEl.scrollTop = 0" in js
     assert "document.activeElement === answerEl" in js
+
+
+# --- Issue #41: credentials never reach voice services ---------------------------
+
+FAKE_KEY = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2"  # synthetic, not a real credential
+
+
+def test_speak_withholds_credentials_from_every_voice() -> None:
+    heard: list[str] = []
+
+    async def neural(text, voice, rate, pitch):  # type: ignore[no-untyped-def]
+        heard.append(text)
+        raise OSError("down")
+
+    async def backup(text, cfg):  # type: ignore[no-untyped-def]
+        heard.append(text)
+        return b"ID3backup"
+
+    app = create_app(BACKUP_ENV, session_factory=FakeSession, tts=neural, tts_backup=backup)
+    client = TestClient(app)
+    login(client)
+    res = client.post("/api/speak", json={"text": f"Your key is {FAKE_KEY}, keep it safe."})
+    assert res.status_code == 200
+    assert len(heard) == 2
+    assert all(FAKE_KEY not in t and "a secret I won't read out" in t for t in heard)
+    assert all("keep it safe" in t for t in heard)  # the rest is still spoken
+    # Text that is nothing but a credential has nothing left worth sending.
+    assert client.post("/api/speak", json={"text": FAKE_KEY}).status_code == 200
+
+
+def test_transcription_hint_never_carries_a_credential() -> None:
+    from max_core.gateway import ChatMessage
+
+    seen: list[str] = []
+
+    async def fake_stt(audio: bytes, content_type: str, cfg) -> str:  # type: ignore[no-untyped-def]
+        seen.append(cfg.prompt)
+        return "ok"
+
+    class Sess(FakeSession):
+        history = [ChatMessage("assistant", f"Set OPENAI_API_KEY={FAKE_KEY} then restart?")]
+
+    sess = Sess()
+    env = {**BACKUP_ENV, "MAX_STT_REPLY_CONTEXT": "yes"}
+    client = TestClient(create_app(env, session_factory=lambda: sess, transcriber=fake_stt))
+    login(client)
+    client.get("/api/state")
+    client.post("/api/transcribe", content=b"x" * 500, headers={"content-type": "audio/webm"})
+    assert seen and FAKE_KEY not in seen[0] and "then restart" in seen[0]

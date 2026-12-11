@@ -38,3 +38,25 @@ def contains_high_confidence_secret(messages: Sequence[ChatMessage]) -> bool:
         for message in messages
         for pattern in _CREDENTIAL_MARKERS
     )
+
+
+SPOKEN_PLACEHOLDER = "a secret I won't read out"
+
+
+def redact_high_confidence_secrets(
+    text: str, replacement: str = "[secret withheld]"
+) -> tuple[str, int]:
+    """Replace recognized credential text locally; returns (text, count).
+
+    For egress where withholding cannot change the owner's meaning, such as
+    speech sent to a cloud voice or a transcription hint. Never used to
+    silently rewrite a model request: those are still denied, not rewritten.
+    The count is safe to log; the matches are not returned.
+    """
+    if not isinstance(text, str) or not text:
+        return "", 0
+    count = 0
+    for pattern in _CREDENTIAL_MARKERS:
+        text, found = pattern.subn(replacement, text)
+        count += found
+    return text, count
