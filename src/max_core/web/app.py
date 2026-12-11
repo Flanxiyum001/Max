@@ -923,6 +923,7 @@ def create_app(
         if timeline is None:
             return {"events": [], "next": after, "enabled": False}
         return {**timeline.events(max(0, after), limit), "enabled": True}
+
     @app.post("/api/job/{job_id}/stepup")
     def stepup_options(job_id: str, request: Request) -> Response:
         """Passkey challenge bound to this session, job and pending approval id."""
