@@ -80,6 +80,10 @@ class ApiKeyBody(BaseModel):
     key: str = Field(min_length=8, max_length=300)
 
 
+class CloseoutIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class SpeakBody(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
@@ -1017,6 +1021,29 @@ def create_app(
             return {"brief": None}
         finally:
             brief_lock.release()
+
+    @app.post("/api/closeout")
+    def closeout(request: Request, body: CloseoutIn) -> dict[str, str | None]:
+        """End-of-day check-in: returns a draft only; saving needs /api/closeout/save."""
+        require(request)
+        sess = session()
+        if sess is None or not hasattr(sess, "end_of_day_draft"):
+            raise HTTPException(503, "assistant_unavailable")
+        if not brief_lock.acquire(blocking=False):
+            raise HTTPException(429, "busy")
+        try:
+            return {"draft": sess.end_of_day_draft(body.text, env) or None}
+        finally:
+            brief_lock.release()
+
+    @app.post("/api/closeout/save")
+    def closeout_save(request: Request, body: CloseoutIn) -> dict[str, bool]:
+        """The owner approved this exact draft (shown to them first) for saving."""
+        require(request)
+        sess = session()
+        if sess is None or not hasattr(sess, "save_end_of_day"):
+            raise HTTPException(503, "assistant_unavailable")
+        return {"saved": sess.save_end_of_day(body.text, env)}
 
     @app.post("/api/transcribe")
     async def transcribe_audio(request: Request) -> dict[str, str]:
