@@ -599,21 +599,7 @@ class TrustService:
                 "allow",
                 "r0_auto_approved",
             )
-        try:
-            return handler(canonical_args)
-        except Exception:
-            with self.sessions.begin() as session:
-                _locked(session, context.task_id, context.owner_id)
-                _audit(
-                    session,
-                    context.owner_id,
-                    context.task_id,
-                    None,
-                    "execute_outcome",
-                    "error",
-                    "tool_execution_failed",
-                )
-            raise
+        return self._run_and_audit(context, None, handler, canonical_args)
 
     def consume_and_execute(
         self,
@@ -628,9 +614,41 @@ class TrustService:
             approval_id,
             proposal,
         )
+        return self._run_and_audit(context, approval_id, handler, canonical_args)
+
+    def _run_and_audit(
+        self,
+        context: ActorContext,
+        approval_id: str | None,
+        handler: Callable[[dict[str, Any]], _T],
+        canonical_args: dict[str, Any],
+    ) -> _T:
+        """Run the handler outside any DB session and journal its outcome either way.
+
+        Success is journalled too, so the audit trail shows every effect that
+        ran, not only failures. A handler error carrying a safe ``code`` (for
+        example ``mcp_call_timeout``) is recorded as that code; anything else
+        becomes ``tool_execution_failed``. No arguments or output are stored.
+        """
         try:
-            return handler(canonical_args)
-        except Exception:
+            result = handler(canonical_args)
+        except Exception as error:
+            code = getattr(error, "code", None)
+            reason = (
+                code
+                if isinstance(code, str) and _AUDIT_REASON.fullmatch(code)
+                else "tool_execution_failed"
+            )
+            self._audit_outcome(context, approval_id, "error", reason)
+            raise
+        self._audit_outcome(context, approval_id, "allow", "tool_execution_completed")
+        return result
+
+    def _audit_outcome(
+        self, context: ActorContext, approval_id: str | None, decision: str, reason: str
+    ) -> None:
+        """Best effort: a journal failure never masks or reverses the tool's outcome."""
+        try:
             with self.sessions.begin() as session:
                 _locked(session, context.task_id, context.owner_id)
                 _audit(
@@ -639,7 +657,8 @@ class TrustService:
                     context.task_id,
                     approval_id,
                     "execute_outcome",
-                    "error",
-                    "tool_execution_failed",
+                    decision,
+                    reason,
                 )
-            raise
+        except Exception:
+            return
