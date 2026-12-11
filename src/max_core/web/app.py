@@ -81,6 +81,10 @@ class ApiKeyBody(BaseModel):
     key: str = Field(min_length=8, max_length=300)
 
 
+class SelfPlanBody(BaseModel):
+    issues: list[int] = Field(default_factory=list, max_length=3)
+
+
 class CloseoutIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
@@ -939,6 +943,33 @@ def create_app(
         if stats is not None:
             stats.clear()
         return {"ok": True}
+
+    self_plan_lock = threading.Lock()
+
+    @app.post("/api/self-plan")
+    def self_plan(body: SelfPlanBody, request: Request) -> dict[str, Any]:
+        """Owner-triggered, read-only plan for MAX's own repo (issue #39). Writes nothing."""
+        from max_core.self_plan import RepoReader, SelfPlanError, run_pilot
+
+        require(request)
+        sess = session()
+        if sess is None or not hasattr(sess, "complete"):
+            raise HTTPException(503, "model_not_configured")
+        if not self_plan_lock.acquire(blocking=False):
+            raise HTTPException(429, "busy")
+
+        def token() -> str | None:
+            try:
+                return hub.github.fresh_token()
+            except Exception:
+                return None
+
+        try:
+            return run_pilot(sess.complete, RepoReader(token), body.issues)
+        except SelfPlanError as error:
+            raise HTTPException(409, error.code) from None
+        finally:
+            self_plan_lock.release()
 
     @app.get("/api/tool-timeline")
     def tool_timeline(request: Request, after: int = 0, limit: int = 50) -> dict[str, Any]:
