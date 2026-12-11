@@ -63,3 +63,25 @@ network-exfiltration testing and deterministic rollback first.
 
 Rollback: close this draft PR without merging, or revert these five scoped
 files after owner review. Nothing is deployed automatically.
+
+## Stage 2 — voice egress (issue #41, first slice)
+
+Speech leaves the machine on paths the model-request guard never saw:
+
+- `POST /api/speak` sends reply text to the cloud neural voice and the backup
+  TTS API (and to local Piper). Recognized credentials are now replaced with
+  "a secret I won't read out" before any voice sees the text.
+- `speakable()` does the same, so the desktop orb and voice controller never
+  read a credential aloud (room, recordings, cloud voices).
+- With `MAX_STT_REPLY_CONTEXT=yes`, the previous reply is sent to the cloud
+  transcriber as a hint; credentials are withheld from that hint.
+
+`redact_high_confidence_secrets()` uses the same high-confidence patterns as the
+deny check and returns only a count. It is used only where withholding can't
+change the owner's meaning; model requests are still **denied**, not rewritten.
+The full reply stays on screen locally.
+
+Still open in #41: opt-in request-bound placeholder tokenization for model
+requests, default-deny classification for files/media and unknown formats,
+egress enforcement outside Python (network policy), secrets split across
+streaming chunks, encoded variants, and the preview/consent UI.

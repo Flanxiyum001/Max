@@ -33,6 +33,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from pydantic import BaseModel, Field
 
 from max_core.activity import ICONS, activity_icon, activity_line
+from max_core.gateway.privacy_guard import SPOKEN_PLACEHOLDER, redact_high_confidence_secrets
 from max_core.web.device_auth import DeviceAuthError, Passkeys, SessionRegistry
 from max_core.web.github_connect import (
     GITHUB_MANIFEST_SCRIPT_SHA256,
@@ -949,6 +950,16 @@ def create_app(
         finally:
             self_plan_lock.release()
 
+    @app.get("/api/tool-timeline")
+    def tool_timeline(request: Request, after: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Page through recorded tool steps (names, statuses, codes; never arguments)."""
+        require(request)
+        sess = session()
+        timeline = getattr(sess, "tool_timeline", None)
+        if timeline is None:
+            return {"events": [], "next": after, "enabled": False}
+        return {**timeline.events(max(0, after), limit), "enabled": True}
+
     @app.post("/api/job/{job_id}/stepup")
     def stepup_options(job_id: str, request: Request) -> Response:
         """Passkey challenge bound to this session, job and pending approval id."""
@@ -1096,7 +1107,9 @@ def create_app(
         history = getattr(sess, "history", None) or []
         last = next((m.content for m in reversed(history) if m.role == "assistant"), "")
         if last and stt_use_reply_context and not stt.verbatim:
-            cfg = dataclasses.replace(stt, prompt=stt_prompt(stt_vocab, last))
+            # The hint goes to the cloud transcriber: withhold credentials (#41).
+            hint, _withheld = redact_high_confidence_secrets(last)
+            cfg = dataclasses.replace(stt, prompt=stt_prompt(stt_vocab, hint))
         try:
             text = await hear(audio, content_type, cfg)
         except Exception as exc:
@@ -1109,20 +1122,24 @@ def create_app(
         require(request)
         if not tts_limit.allow(_client_ip(request)):
             raise HTTPException(429, "slow_down")
+        # Issue #41: never send a credential to a voice service, local or cloud.
+        text, _withheld = redact_high_confidence_secrets(body.text, SPOKEN_PLACEHOLDER)
+        if not text.strip():
+            raise HTTPException(422, "nothing_to_say")
         audio = b""
         if piper is not None and piper.ready:
             try:
-                audio = await asyncio.to_thread(piper.synthesize, body.text)
+                audio = await asyncio.to_thread(piper.synthesize, text)
             except Exception as exc:
                 log.warning("piper voice failed: %s", type(exc).__name__)
         if not audio:
             try:
-                audio = await asyncio.wait_for(speak(body.text, voice, rate, pitch), timeout=8.0)
+                audio = await asyncio.wait_for(speak(text, voice, rate, pitch), timeout=8.0)
             except Exception as exc:
                 log.warning("neural voice failed: %s", type(exc).__name__)
         if not audio and backup_cfg is not None:
             try:
-                audio = await asyncio.wait_for(backup(body.text, backup_cfg), timeout=8.0)
+                audio = await asyncio.wait_for(backup(text, backup_cfg), timeout=8.0)
             except Exception as exc:
                 log.warning("backup voice failed: %s", type(exc).__name__)
         if not audio:

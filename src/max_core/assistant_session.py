@@ -242,6 +242,14 @@ class AssistantSession:
         base = settings.spec.model_id
         self.routes: dict[TaskKind, str] = dict(routes or route_table(base, {}))
         self.options = options
+        from max_core.tool_timeline import ToolTimeline
+
+        # Durable, argument-free record of every tool step (issue #50).
+        self.tool_timeline: ToolTimeline | None = (
+            None
+            if merged_environment().get("MAX_TOOL_TIMELINE", "").strip().lower() == "off"
+            else ToolTimeline(options.data_dir)
+        )
         self.is_cloud = settings.spec.inference_destination == InferenceDestination.CLOUD
         self.store = AssistantStore(options.data_dir)
         self._owner_title = options.owner_title
@@ -344,6 +352,13 @@ class AssistantSession:
                 self.tasks = BackgroundTasks(options.data_dir, self._background_turn)
                 for tool in task_tools(self.tasks):
                     self.registry.register(tool)
+            if options.host_tools and not self.is_cloud and os.environ.get("MAX_CODING_REPOS"):
+                from max_core.coding_task import CodingTasks, allowed_repos, coding_task_tools
+
+                repos = allowed_repos(os.environ)
+                if repos:
+                    for tool in coding_task_tools(CodingTasks(options.data_dir, repos)):
+                        self.registry.register(tool)
             if "memory.recall" in {t.name for t in self.registry}:
                 self.calendar = CalendarFeed.from_env(os.environ)
                 if self.calendar is not None:
@@ -827,6 +842,9 @@ class AssistantSession:
     ) -> LoopResult:
         spec = dataclasses.replace((settings or self.settings).spec, model_id=model)
         gateway = Gateway((spec,), HTTPAdapter(self._client))
+        timeline = getattr(self, "tool_timeline", None)
+        if timeline is not None:
+            on_step = timeline.recorder(on_step)
         ledger = getattr(self, "evolution", None)
         if ledger is not None:
             on_step = step_recorder(ledger, on_step)
