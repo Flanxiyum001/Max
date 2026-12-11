@@ -352,6 +352,13 @@ class AssistantSession:
                 self.tasks = BackgroundTasks(options.data_dir, self._background_turn)
                 for tool in task_tools(self.tasks):
                     self.registry.register(tool)
+            if options.host_tools and not self.is_cloud and os.environ.get("MAX_CODING_REPOS"):
+                from max_core.coding_task import CodingTasks, allowed_repos, coding_task_tools
+
+                repos = allowed_repos(os.environ)
+                if repos:
+                    for tool in coding_task_tools(CodingTasks(options.data_dir, repos)):
+                        self.registry.register(tool)
             if "memory.recall" in {t.name for t in self.registry}:
                 self.calendar = CalendarFeed.from_env(os.environ)
                 if self.calendar is not None:
