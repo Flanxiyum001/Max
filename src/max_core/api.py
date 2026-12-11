@@ -29,7 +29,13 @@ from starlette.types import Message
 from max_core.config import Settings
 from max_core.connect import ConnectService, DraftView
 from max_core.desktop.assets import desktop_asset
-from max_core.event_stream import EventStreamError, LocalEventBus, OneUseTickets, loopback_origins
+from max_core.event_stream import (
+    EventStreamError,
+    LocalEventBus,
+    OneUseTickets,
+    StatusEvent,
+    loopback_origins,
+)
 from max_core.observability import configure_access_logger
 from max_core.planner import PlanError, PlanService, PlanStep
 from max_core.security import BootstrapBearerAuth
@@ -584,6 +590,7 @@ def create_app(settings: Settings | None = None, store: TaskStore | None = None)
             await socket.close(code=1013)
             return
         inbound: asyncio.Task[Message] | None = None
+        outbound: asyncio.Task[StatusEvent | None] | None = None
         try:
             await socket.accept(subprotocol="max-events-v1")
             await socket.send_json(
@@ -616,9 +623,15 @@ def create_app(settings: Settings | None = None, store: TaskStore | None = None)
         except (RuntimeError, TimeoutError, WebSocketDisconnect):
             return
         finally:
-            if inbound is not None and not inbound.done():
-                inbound.cancel()
-                await asyncio.wait({inbound})
+            # Deterministic teardown (issue #42): cancel every helper task,
+            # unsubscribe first so the bus never holds a dead queue, and wait
+            # for the helpers without letting a pending cancellation of this
+            # handler escape from the finally block mid-cleanup.
             event_bus.unsubscribe(identifier)
+            helpers = {t for t in (inbound, outbound) if t is not None and not t.done()}
+            for helper in helpers:
+                helper.cancel()
+            if helpers:
+                await asyncio.shield(asyncio.wait(helpers))
 
     return app

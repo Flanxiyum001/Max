@@ -25,6 +25,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from max_core.bounded_commands import ENV_KEYS
+from max_core.mcp_child_limits import limits_for, wrapped_command
 from max_core.mcp_discovery import DiscoveryError, ObservedTool
 
 _STDIO_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -132,7 +133,7 @@ def allowlisted_stdio_connection(
 def stdio_parameters(
     connection: StdioMCPConnection, *, env_source: Mapping[str, str] | None = None
 ) -> StdioServerParameters:
-    """Scratch environment: only known-safe desktop keys reach the child."""
+    """Scratch environment and OS resource limits for the reviewed child process."""
     if not isinstance(connection, StdioMCPConnection):
         raise DiscoveryError("invalid_mcp_stdio_connection")
     source = os.environ if env_source is None else env_source
@@ -142,9 +143,12 @@ def stdio_parameters(
         env = {key: lookup[key.upper()] for key in keys if key.upper() in lookup}
     else:
         env = {key: source[key] for key in keys if key in source}
+    command, args = wrapped_command(
+        connection.command, connection.args, limits_for(connection.persistent, source)
+    )
     return StdioServerParameters(
-        command=connection.command,
-        args=list(connection.args),
+        command=command,
+        args=args,
         env=env,
         cwd=None,
     )

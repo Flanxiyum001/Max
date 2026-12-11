@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import hashlib
 import hmac
 import json
 import logging
@@ -34,6 +33,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from pydantic import BaseModel, Field
 
 from max_core.activity import ICONS, activity_icon, activity_line
+from max_core.web.device_auth import DeviceAuthError, Passkeys, SessionRegistry
 from max_core.web.github_connect import (
     GITHUB_MANIFEST_SCRIPT_SHA256,
     GitHubConnectionError,
@@ -69,6 +69,11 @@ class AskBody(BaseModel):
 class ApproveBody(BaseModel):
     allow: bool
     approval_id: str | None = Field(default=None, max_length=64)
+    passkey: dict[str, Any] | None = None  # WebAuthn assertion, when step-up is on
+
+
+class PasskeyBody(BaseModel):
+    credential: dict[str, Any]
 
 
 class ApiKeyBody(BaseModel):
@@ -368,22 +373,27 @@ def create_app(
     state: dict[str, Any] = {"session": None, "error": None}
     state_lock = threading.Lock()
 
-    def make_token() -> str:
-        expires = str(int(time.time()) + SESSION_SECONDS)
-        sig = hmac.new(secret, expires.encode(), hashlib.sha256).hexdigest()
-        return f"{expires}.{sig}"
+    from max_core.assistant_session import default_data_dir
+
+    auth_dir = default_data_dir(env)
+    sessions = SessionRegistry(auth_dir, secret, SESSION_SECONDS)
+    passkeys = Passkeys(auth_dir, env)
+
+    def make_token(request: Request) -> str:
+        return sessions.create(request.headers.get("user-agent", "")[:300])
+
+    def current(request: Request) -> str | None:
+        """Session id of a valid, unrevoked, device-bound session cookie."""
+        return sessions.check(request.cookies.get(COOKIE, ""))
 
     def authed(request: Request) -> bool:
-        token = request.cookies.get(COOKIE, "")
-        expires, _, sig = token.partition(".")
-        if not expires.isdigit() or int(expires) < time.time():
-            return False
-        good = hmac.new(secret, expires.encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, good)
+        return current(request) is not None
 
-    def require(request: Request) -> None:
-        if not authed(request):
+    def require(request: Request) -> str:
+        session_id = current(request)
+        if session_id is None:
             raise HTTPException(401, "login_required")
+        return session_id
 
     def session() -> Any:
         with state_lock:
@@ -456,7 +466,7 @@ def create_app(
         response = JSONResponse({"ok": True})
         response.set_cookie(
             COOKIE,
-            make_token(),
+            make_token(request),
             max_age=SESSION_SECONDS,
             httponly=True,
             secure=secure_cookie,
@@ -467,7 +477,7 @@ def create_app(
     login_link = {"token": env.get("MAX_WEB_LOGIN_TOKEN", "")}
 
     @app.get("/api/login/link")
-    def login_by_link(token: str = "") -> RedirectResponse:
+    def login_by_link(request: Request, token: str = "") -> RedirectResponse:
         # Desktop companion only (127.0.0.1): the Qt app generates a random token per
         # run and opens this link; nothing else knows it. Unset on Render.
         expected = login_link["token"]
@@ -476,7 +486,7 @@ def create_app(
         response = RedirectResponse("/?apps=open", status_code=303)
         response.set_cookie(
             COOKIE,
-            make_token(),
+            make_token(request),
             max_age=SESSION_SECONDS,
             httponly=True,
             secure=secure_cookie,
@@ -485,7 +495,10 @@ def create_app(
         return response
 
     @app.post("/api/logout")
-    def logout() -> JSONResponse:
+    def logout(request: Request) -> JSONResponse:
+        session_id = current(request)
+        if session_id is not None:
+            sessions.revoke_session(session_id)  # the cookie stops working everywhere
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE)
         return response
@@ -876,7 +889,7 @@ def create_app(
 
     @app.post("/api/job/{job_id}/approve")
     def approve_job(job_id: str, body: ApproveBody, request: Request) -> dict[str, bool]:
-        require(request)
+        session_id = require(request)
         job = jobs.get(job_id)
         if job is None:
             raise HTTPException(409, "no_pending_approval")
@@ -886,6 +899,17 @@ def create_app(
             expected = job.approval.get("id")
             if expected is not None and body.approval_id != expected:
                 raise HTTPException(409, "approval_mismatch")
+            if body.allow and passkeys.required():
+                # Allowing needs a fresh passkey bound to this exact approval;
+                # denying never does. A typed or spoken "yes" is not enough.
+                if not passkeys.configured:
+                    raise HTTPException(403, "passkey_required_but_not_configured")
+                if body.passkey is None:
+                    raise HTTPException(403, "passkey_required")
+                try:
+                    passkeys.verify_stepup(session_id, job_id, str(expected or ""), body.passkey)
+                except DeviceAuthError as error:
+                    raise HTTPException(error.status, error.code) from None
             job._allowed = body.allow
             job._event.set()
         return {"ok": True}
@@ -910,6 +934,71 @@ def create_app(
         if stats is not None:
             stats.clear()
         return {"ok": True}
+    @app.post("/api/job/{job_id}/stepup")
+    def stepup_options(job_id: str, request: Request) -> Response:
+        """Passkey challenge bound to this session, job and pending approval id."""
+        session_id = require(request)
+        job = jobs.get(job_id)
+        if job is None or job.status != "approval" or job.approval is None:
+            raise HTTPException(409, "no_pending_approval")
+        try:
+            options = passkeys.stepup_options(session_id, job_id, str(job.approval.get("id") or ""))
+        except DeviceAuthError as error:
+            raise HTTPException(error.status, error.code) from None
+        return Response(options, media_type="application/json")
+
+    @app.get("/api/security")
+    def security(request: Request) -> dict[str, Any]:
+        """Signed-in devices and passkeys (no secrets), for the owner's settings."""
+        session_id = require(request)
+        return {
+            "sessions": sessions.list(session_id),
+            "passkeys": [
+                {"id": c["id"], "label": c.get("label"), "created": c.get("created"),
+                 "last_used": c.get("last_used")}
+                for c in passkeys.credentials()
+            ],
+            "passkeys_available": passkeys.configured,
+            "passkey_required": passkeys.required(),
+        }  # fmt: skip
+
+    @app.post("/api/sessions/{short_id}/revoke")
+    def revoke_session(short_id: str, request: Request) -> dict[str, bool]:
+        require(request)
+        return {"revoked": sessions.revoke(short_id)}
+
+    @app.post("/api/sessions/revoke-all")
+    def revoke_all_sessions(request: Request) -> JSONResponse:
+        """Lost device: sign out everywhere, including this browser."""
+        require(request)
+        count = sessions.revoke_all()
+        response = JSONResponse({"revoked": count})
+        response.delete_cookie(COOKIE)
+        return response
+
+    @app.post("/api/passkeys/register/options")
+    def passkey_register_options(request: Request) -> Response:
+        session_id = require(request)
+        if passkeys.credentials():
+            # Adding another passkey is itself sensitive once one exists.
+            raise HTTPException(409, "add_passkey_from_settings_with_existing_passkey")
+        try:
+            return Response(
+                passkeys.registration_options(session_id), media_type="application/json"
+            )
+        except DeviceAuthError as error:
+            raise HTTPException(error.status, error.code) from None
+
+    @app.post("/api/passkeys/register")
+    def passkey_register(body: PasskeyBody, request: Request) -> dict[str, str]:
+        session_id = require(request)
+        try:
+            credential_id = passkeys.register(
+                session_id, body.credential, request.headers.get("user-agent", "")[:300]
+            )
+        except DeviceAuthError as error:
+            raise HTTPException(error.status, error.code) from None
+        return {"id": credential_id}
 
     @app.post("/api/reset")
     def reset(request: Request) -> dict[str, bool]:

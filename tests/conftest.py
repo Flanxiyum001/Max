@@ -38,3 +38,13 @@ def postgres_store() -> TaskStore:
     instance = TaskStore(create_engine(url, pool_pre_ping=True))
     assert instance.ready(), "Apply Alembic migrations before PostgreSQL tests"
     return instance
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep web session/passkey files (and any default data dir) out of the real home."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
