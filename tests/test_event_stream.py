@@ -196,3 +196,18 @@ def test_socket_cannot_be_used_as_command_channel(store: TaskStore) -> None:
             with pytest.raises(WebSocketDisconnect) as exc:
                 socket.receive_json()
             assert exc.value.code == 1008
+
+
+def test_repeated_socket_teardown_releases_every_subscription(store: TaskStore) -> None:
+    """Issue #42: each close must fully release its bus slot and helper tasks.
+
+    The bus allows 16 subscribers, so 20 sequential sessions only all reach
+    ``hello`` if every teardown unsubscribes deterministically.
+    """
+    with TestClient(
+        create_app(Settings(bearer_token=TEST_TOKEN), store),
+        base_url=ORIGIN,
+    ) as client:
+        for _ in range(20):
+            with _open_event_socket(client, ticket(client)) as socket:
+                assert socket.receive_json()["type"] == "hello"
