@@ -221,6 +221,12 @@ class AssistantSession:
         base = settings.spec.model_id
         self.routes: dict[TaskKind, str] = dict(routes or route_table(base, {}))
         self.options = options
+        from max_core import route_stats
+
+        # Opt-in, metadata-only per-route timing and outcomes (issue #40).
+        self.route_stats: route_stats.RouteStats | None = (
+            route_stats.RouteStats() if route_stats.enabled(merged_environment()) else None
+        )
         self.is_cloud = settings.spec.inference_destination == InferenceDestination.CLOUD
         self.store = AssistantStore(options.data_dir)
         self._owner_title = options.owner_title
@@ -772,6 +778,39 @@ class AssistantSession:
         return decide
 
     def _run(
+        self,
+        model: str,
+        messages: list[ChatMessage],
+        approve: ApproveFn | None,
+        on_step: Callable[[ToolStep], None] | None,
+        *,
+        settings: TrialSettings | None = None,
+        kind: str = "chat",
+    ) -> LoopResult:
+        stats = self.route_stats
+        if stats is None:
+            return self._run_model(model, messages, approve, on_step, settings=settings, kind=kind)
+        from max_core.route_stats import RouteKey, Timer, outcome_class
+
+        spec = (settings or self.settings).spec
+        key = RouteKey(spec.provider_id, model, kind, spec.is_local)
+        timer = Timer()
+        outcome = "error:exception"
+        try:
+            with timer:
+                result = self._run_model(
+                    model, messages, approve, on_step, settings=settings, kind=kind
+                )
+            outcome = outcome_class(result.stopped_reason, result.error_code)
+            return result
+        finally:
+            stats.record(key, outcome, timer.seconds)
+
+    def route_stats_summary(self) -> dict[str, Any] | None:
+        """Owner-facing route statistics, or None when MAX_ROUTE_STATS is off."""
+        return None if self.route_stats is None else self.route_stats.summary()
+
+    def _run_model(
         self,
         model: str,
         messages: list[ChatMessage],
