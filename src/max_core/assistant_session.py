@@ -350,6 +350,7 @@ class AssistantSession:
                 repos = allowed_repos(os.environ)
                 if repos:
                     for tool in coding_task_tools(CodingTasks(options.data_dir, repos)):
+                        self.registry.register(tool)
             if "memory.recall" in {t.name for t in self.registry}:
                 self.calendar = CalendarFeed.from_env(os.environ)
                 if self.calendar is not None:
