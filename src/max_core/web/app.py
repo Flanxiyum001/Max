@@ -934,6 +934,7 @@ def create_app(
         if stats is not None:
             stats.clear()
         return {"ok": True}
+
     @app.post("/api/job/{job_id}/stepup")
     def stepup_options(job_id: str, request: Request) -> Response:
         """Passkey challenge bound to this session, job and pending approval id."""
