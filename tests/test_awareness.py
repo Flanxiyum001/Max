@@ -121,3 +121,50 @@ def test_session_awareness_can_be_disabled(tmp_path) -> None:  # type: ignore[no
         assert session.awareness is None and session.suggestions() == []
     finally:
         session.close()
+
+
+class _StubCalendar:
+    """Stands in for CalendarFeed: one meeting starting in 10 minutes."""
+
+    def __init__(self) -> None:
+        self.start = (_dt.datetime.now().astimezone() + _dt.timedelta(minutes=10)).astimezone(
+            _dt.timezone(_dt.timedelta(hours=5))
+        )
+
+    def items(self, now: _dt.datetime, hours: int = 24) -> list[dict]:  # type: ignore[type-arg]
+        start = self.start
+        return [{"id": "cal:x", "text": "Design review", "due": start.isoformat()}]
+
+
+def test_awareness_covers_calendar_meetings(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from max_core.assistant_session import AssistantSession, SessionOptions
+    from max_core.gateway_trial import TrialSettings
+    from tests.test_assistant_tools import LOCAL_ENV, _model
+
+    seen: list[dict] = []  # type: ignore[type-arg]
+    session = AssistantSession(
+        TrialSettings.from_env(LOCAL_ENV),
+        SessionOptions(tmp_path, None, False, False, False),
+        transport=_model(["Sure."], seen),
+    )
+    try:
+        session.awareness = Awareness(Probe())
+        session.calendar = _StubCalendar()  # type: ignore[assignment]
+        session.ask("what's next?")
+        system = " ".join(m["content"] for m in seen[-1]["messages"] if m["role"] == "system")
+        assert "Design review" in system
+        nudges = session.suggestions()
+        assert any("Heads up" in n and "Design review" in n for n in nudges)
+        assert session.suggestions() == []  # said once
+    finally:
+        session.close()
+
+
+def test_upcoming_sorts_by_instant_across_offsets() -> None:
+    from max_core.assistant_session import _due_sort_key
+
+    later_utc = {"due": "2026-12-04T09:30:00+00:00"}
+    earlier_ist = {"due": "2026-12-04T14:45:00+05:30"}  # 09:15 UTC; sorts later as text
+    undated = {"due": None}
+    items = sorted([undated, later_utc, earlier_ist], key=_due_sort_key)
+    assert items == [earlier_ist, later_utc, undated]

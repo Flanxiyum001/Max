@@ -50,6 +50,9 @@ PATTERNS = (
     "tasks.json",
     "brief-last.txt",
     "journal-*.md",
+    # Passkey public keys and sign counts only (no secrets), so a redeploy of
+    # the web orb doesn't silently drop approval step-up.
+    "web-passkeys.json",
 )
 MAX_FILE_BYTES = 900_000  # GitHub contents API limit is 1 MB
 
