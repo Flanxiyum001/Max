@@ -923,6 +923,27 @@ def create_app(
             job._event.set()
         return {"ok": True}
 
+    @app.get("/api/route-stats")
+    def route_stats(request: Request) -> dict[str, Any]:
+        """Metadata-only routing statistics; empty unless MAX_ROUTE_STATS=on (issue #40)."""
+        require(request)
+        sess = session()
+        summary = (
+            sess.route_stats_summary()
+            if sess is not None and hasattr(sess, "route_stats_summary")
+            else None
+        )
+        return {"enabled": summary is not None, **(summary or {"routes": []})}
+
+    @app.post("/api/route-stats/clear")
+    def route_stats_clear(request: Request) -> dict[str, bool]:
+        require(request)
+        sess = session()
+        stats = getattr(sess, "route_stats", None)
+        if stats is not None:
+            stats.clear()
+        return {"ok": True}
+
     self_plan_lock = threading.Lock()
 
     @app.post("/api/self-plan")

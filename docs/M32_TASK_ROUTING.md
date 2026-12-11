@@ -31,3 +31,19 @@ server log records `model call failed: task=... model=... code=...` with sanitiz
 Render cannot reach `http://localhost:3001` on your PC. `MAX_TRIAL_ENDPOINT` must be a public HTTPS
 URL of your FreeLLMAPI (a tunnel such as Cloudflare Tunnel, or FreeLLMAPI running on a server),
 ending in `/v1/chat/completions`.
+
+## Route statistics (issue #40, first slice)
+
+`MAX_ROUTE_STATS=on` turns on `max_core.route_stats`: for each route (provider
+id, model id, request kind, local or cloud) MAX counts outcomes (`answered`,
+`step_limit`, `error:<fixed code>`) and keeps the last 200 end-to-end timings
+for p50/p95. Memory only, at most 64 routes, cleared on restart or via
+`POST /api/route-stats/clear`; read with `GET /api/route-stats` (login needed).
+
+Tokens and cost show as `"unknown"` because the tool loop doesn't report
+measured usage yet, and time-to-first-text/audio isn't recorded because this
+path doesn't stream. No prompt, answer, tool argument or error body is stored.
+
+Not built: shadow routing (comparing a second model). It stays off until it can
+run only on synthetic or owner-approved redacted fixtures with a spend ceiling,
+no tools and an audited comparison. No automatic route changes.
