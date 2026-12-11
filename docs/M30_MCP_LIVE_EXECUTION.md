@@ -74,3 +74,29 @@ is treated as R1 with mandatory approval, not R0.
 `CompositeToolExecutor` routes local names to the primary executor and
 dotted `mcp.*` names to `MCPToolExecutor`, so chat, Trust Inbox and approval
 resume work unchanged.
+
+## Child-process limits and outcome audit (issue #32, first slice)
+
+Every reviewed stdio MCP server now starts through `max_core.mcp_child_limits`,
+which applies POSIX `setrlimit` caps and then `exec`s the exact reviewed
+command (same binary, arguments and scrubbed environment):
+
+- core dumps off; open files capped at 1024;
+- one-shot servers: 120 CPU-seconds; persistent servers (e.g. Playwright): no CPU cap;
+- address-space cap only when `MAX_MCP_CHILD_MEMORY_MB` is set (browsers reserve
+  large virtual ranges, so there is no default);
+- the launcher fails closed: if the limits can't be applied the server never starts.
+
+Windows has no `setrlimit`; servers launch directly there and rely on the
+existing deadline and output bounds. Job-object limits are a follow-up.
+
+MAX Trust now journals the outcome of every executed tool, success
+(`tool_execution_completed`) as well as failure. A failure is recorded under the
+handler's safe code (e.g. `mcp_call_timeout`) when it matches the audit-reason
+format, otherwise as `tool_execution_failed`. No arguments or output are stored,
+and a journal write error never masks the tool's own result.
+
+Still open in #32: a separate worker process for HTTPS calls, network/filesystem
+allowlists for stdio children, output/argument digests in the audit (needs a
+migration), idempotency keys with independent effect verification, and WebAuthn
+step-up for R2/R3 (blocked on #33).

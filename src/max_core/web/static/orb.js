@@ -469,9 +469,87 @@ async function answerApproval(allow) {
   lastAnsweredApprovalId = approval_id;
   approvalShown = false; activeApprovalId = null; choices.classList.add("hidden");
   setState("thinking"); show(allow ? "⋯ allowed" : "⋯ denied", 0);
-  try { await api(`/api/job/${pendingJob}/approve`, { allow, approval_id }); }
-  catch { lastAnsweredApprovalId = null; }
+  const job = pendingJob;
+  try { await api(`/api/job/${job}/approve`, { allow, approval_id }); }
+  catch (error) {
+    if (allow && error.message === "passkey_required") {
+      // Allowing needs the owner's passkey for this exact approval.
+      try {
+        const options = await (await api(`/api/job/${job}/stepup`, {})).json();
+        const passkey = await passkeyGet(options);
+        await api(`/api/job/${job}/approve`, { allow, approval_id, passkey });
+        return;
+      } catch { show("Passkey check didn't go through, so I didn't run it.", 8000); }
+    }
+    lastAnsweredApprovalId = null;
+  }
 }
+
+// --- passkeys (WebAuthn) -------------------------------------------------------
+const fromB64 = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")
+  + "=".repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0));
+const toB64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function passkeyGet(options) {
+  const cred = await navigator.credentials.get({ publicKey: {
+    ...options, challenge: fromB64(options.challenge),
+    allowCredentials: (options.allowCredentials || []).map(c => ({ ...c, id: fromB64(c.id) })),
+  } });
+  const r = cred.response;
+  return { id: cred.id, rawId: toB64(cred.rawId), type: cred.type, response: {
+    clientDataJSON: toB64(r.clientDataJSON), authenticatorData: toB64(r.authenticatorData),
+    signature: toB64(r.signature), userHandle: r.userHandle ? toB64(r.userHandle) : null } };
+}
+async function passkeyCreate(options) {
+  const cred = await navigator.credentials.create({ publicKey: {
+    ...options, challenge: fromB64(options.challenge),
+    user: { ...options.user, id: fromB64(options.user.id) },
+    excludeCredentials: (options.excludeCredentials || []).map(c => ({ ...c, id: fromB64(c.id) })),
+  } });
+  return { id: cred.id, rawId: toB64(cred.rawId), type: cred.type, response: {
+    clientDataJSON: toB64(cred.response.clientDataJSON),
+    attestationObject: toB64(cred.response.attestationObject) } };
+}
+async function renderSecurity() {
+  const list = $("security-list"), add = $("passkey-add");
+  let info;
+  try { info = await (await api("/api/security")).json(); } catch { return; }
+  list.replaceChildren();
+  for (const s of info.sessions) {
+    const row = document.createElement("div");
+    row.className = "connection-row";
+    const label = document.createElement("span");
+    label.textContent = s.label + (s.current ? " (this device)" : "");
+    row.append(label);
+    if (!s.current) {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.textContent = "Sign out";
+      btn.onclick = async () => { await api(`/api/sessions/${s.id}/revoke`, {}); renderSecurity(); };
+      row.append(btn);
+    }
+    list.append(row);
+  }
+  for (const k of info.passkeys) {
+    const row = document.createElement("div");
+    row.className = "connection-row";
+    row.textContent = "Passkey: " + (k.label || "device");
+    list.append(row);
+  }
+  add.classList.toggle("hidden", !info.passkeys_available || info.passkeys.length > 0
+                                  || !window.PublicKeyCredential);
+}
+$("passkey-add").onclick = async () => {
+  try {
+    const options = await (await api("/api/passkeys/register/options", {})).json();
+    await api("/api/passkeys/register", { credential: await passkeyCreate(options) });
+    show("Passkey added. I'll ask for it before running anything you allow.", 8000);
+  } catch { show("Couldn't add the passkey.", 6000); }
+  renderSecurity();
+};
+$("sign-out-all").onclick = async () => {
+  try { await api("/api/sessions/revoke-all", {}); } catch {}
+  showLogin();
+};
 function appAuthorizationURL(service, url) {
   const item = MCP_APPS[service];
   if (!item) throw new Error("unknown_mcp_service");
@@ -627,7 +705,7 @@ async function renderApps() {
 
 appsToggle.addEventListener("click", async () => {
   appsPanel.classList.toggle("hidden");
-  if (!appsPanel.classList.contains("hidden")) await renderApps();
+  if (!appsPanel.classList.contains("hidden")) { await renderApps(); renderSecurity(); }
 });
 $("connections-close").addEventListener("click", () => appsPanel.classList.add("hidden"));
 $("allow").onclick = () => answerApproval(true);
