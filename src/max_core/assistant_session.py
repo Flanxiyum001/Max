@@ -287,6 +287,12 @@ class AssistantSession:
                     else None
                 ),
             )
+            if self.awareness is not None:
+                # Local paths stay on the owner's PC: same gate as awareness (#37).
+                from max_core.workspace_profile import workspace_tools
+
+                for tool in workspace_tools(options.data_dir):
+                    self.registry.register(tool)
             self.evolution: OutcomeLedger | None = None
             try:
                 self.evolution = OutcomeLedger(options.data_dir / "evolution.sqlite3")
