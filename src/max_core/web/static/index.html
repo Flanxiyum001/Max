@@ -52,6 +52,11 @@
   <p>Select a tool to start a chat request. MAX will still validate the call and ask for approval when required.</p>
   <div id="tool-list"></div>
   <p>PC controls, local files, shell and desktop Playwright require MAX on your own device. This web app cannot access your PC or the Render host.</p>
+  <h3>Security</h3>
+  <p id="security-status">Signed-in devices and your passkey. With a passkey, allowing an action needs Face ID, Touch ID or Windows Hello.</p>
+  <div id="security-list"></div>
+  <button id="passkey-add" class="hidden" type="button">Add a passkey</button>
+  <button id="sign-out-all" type="button">Sign out all devices</button>
 </section>
 <div id="choices" class="hidden">
   <button id="allow" type="button">Allow ⏎</button>

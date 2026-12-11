@@ -26,11 +26,13 @@ dev = [
     "mypy>=1.15,<2",
     "pip-audit>=2.8,<4",
     "sqlite-vec>=0.1.6,<2",
+    "webauthn>=3.0.1,<4",
 ]
 semantic = [
     "sqlite-vec>=0.1.6,<2",
 ]
 web = [
+    "webauthn>=3.0.1,<4",
     "edge-tts>=7,<8",
     "piper-tts>=1.5,<2",
 ]
