@@ -221,6 +221,14 @@ class AssistantSession:
         base = settings.spec.model_id
         self.routes: dict[TaskKind, str] = dict(routes or route_table(base, {}))
         self.options = options
+        from max_core.tool_timeline import ToolTimeline
+
+        # Durable, argument-free record of every tool step (issue #50).
+        self.tool_timeline: ToolTimeline | None = (
+            None
+            if merged_environment().get("MAX_TOOL_TIMELINE", "").strip().lower() == "off"
+            else ToolTimeline(options.data_dir)
+        )
         self.is_cloud = settings.spec.inference_destination == InferenceDestination.CLOUD
         self.store = AssistantStore(options.data_dir)
         self._owner_title = options.owner_title
@@ -783,6 +791,9 @@ class AssistantSession:
     ) -> LoopResult:
         spec = dataclasses.replace((settings or self.settings).spec, model_id=model)
         gateway = Gateway((spec,), HTTPAdapter(self._client))
+        timeline = getattr(self, "tool_timeline", None)
+        if timeline is not None:
+            on_step = timeline.recorder(on_step)
         ledger = getattr(self, "evolution", None)
         if ledger is not None:
             on_step = step_recorder(ledger, on_step)

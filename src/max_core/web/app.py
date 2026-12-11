@@ -890,6 +890,16 @@ def create_app(
             job._event.set()
         return {"ok": True}
 
+    @app.get("/api/tool-timeline")
+    def tool_timeline(request: Request, after: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Page through recorded tool steps (names, statuses, codes; never arguments)."""
+        require(request)
+        sess = session()
+        timeline = getattr(sess, "tool_timeline", None)
+        if timeline is None:
+            return {"events": [], "next": after, "enabled": False}
+        return {**timeline.events(max(0, after), limit), "enabled": True}
+
     @app.post("/api/reset")
     def reset(request: Request) -> dict[str, bool]:
         require(request)
