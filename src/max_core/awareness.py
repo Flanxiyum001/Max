@@ -11,7 +11,9 @@ reads MAX's own reminders. Two things come out of it:
   app, and a late-night nudge.
 
 Nothing here is stored or uploaded by itself. Turn it off with
-``MAX_AWARENESS=off``; it is only active in the Windows app.
+``MAX_AWARENESS=off``; it runs only where MAX runs on the owner's own PC
+(Windows, or Hyprland on Linux) and never for cloud models. Password managers,
+private browsing and sign-in/bank pages are reported only as "a private window".
 """
 
 from __future__ import annotations
@@ -83,6 +85,80 @@ def windows_foreground() -> Foreground | None:
         return None
 
 
+def hyprland_foreground(
+    run: Callable[[list[str]], str | None] | None = None,
+) -> Foreground | None:
+    """Active window on Hyprland via ``hyprctl activewindow -j`` (read-only, issue #37).
+
+    Fixed argv, no shell, 2 s timeout, output capped at 64 KB. Only ``class``
+    (the app id) and ``title`` are used.
+    """
+    import json
+    import os
+    import shutil
+    import subprocess
+
+    if run is None:
+        if sys.platform.startswith("win") or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            return None
+        binary = shutil.which("hyprctl")
+        if binary is None:
+            return None
+
+        def run(argv: list[str]) -> str | None:
+            try:
+                done = subprocess.run(
+                    [binary, *argv[1:]],
+                    capture_output=True,
+                    timeout=2,
+                    check=False,
+                    shell=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return None
+            return done.stdout[:65536].decode("utf-8", "replace") if done.returncode == 0 else None
+
+    raw = run(["hyprctl", "activewindow", "-j"])
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    app = str(data.get("class") or data.get("initialClass") or "")[:80]
+    title = str(data.get("title") or "")[:256]
+    return Foreground(app=app, title=title) if (app or title) else None
+
+
+def default_probe() -> Foreground | None:
+    """Windows or Hyprland, whichever this machine is; None elsewhere."""
+    return windows_foreground() if sys.platform == "win32" else hyprland_foreground()
+
+
+# Apps and window titles that are private by nature: MAX may say the owner is
+# in "a private window" but never repeats its title (issue #37).
+PRIVATE_APPS = frozenset(
+    {"keepass", "keepassxc", "1password", "bitwarden", "lastpass", "dashlane",
+     "enpass", "proton pass", "protonpass", "authy", "signal", "kwalletmanager5",
+     "seahorse"}
+)  # fmt: skip
+_PRIVATE_TITLE = (
+    "inprivate", "incognito", "private browsing", "private window", "password",
+    "sign in", "log in", "login", "bank", "netbanking", "upi pin",
+)  # fmt: skip
+
+
+def private_view(seen: Foreground) -> Foreground:
+    """Hide the title of password managers, private browsing and sign-in/bank pages."""
+    app = seen.app.lower().removesuffix(".exe")
+    title = seen.title.lower()
+    if app in PRIVATE_APPS or any(word in title for word in _PRIVATE_TITLE):
+        return Foreground(app="a private window", title="")
+    return seen
+
+
 def _due(item: Mapping[str, Any]) -> _dt.datetime | None:
     raw = item.get("due")
     if not raw:
@@ -96,7 +172,7 @@ def _due(item: Mapping[str, Any]) -> _dt.datetime | None:
 
 class Awareness:
     def __init__(self, probe: Probe | None = None) -> None:
-        self._probe = probe or windows_foreground
+        self._probe = probe or default_probe
         self._current: Foreground | None = None
         self._key: str | None = None
         self._since: dict[str, _dt.datetime] = {}
@@ -112,6 +188,7 @@ class Awareness:
             seen = None
         if seen is None or not (seen.app or seen.title):
             return self._current
+        seen = private_view(seen)
         app = seen.app.lower() or seen.title
         last = self._last_seen.get(app)
         if app != self._key and (last is None or now - last > SWITCH_GRACE):
