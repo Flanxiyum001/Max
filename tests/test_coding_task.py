@@ -128,3 +128,18 @@ def test_task_list_shows_repos_and_tasks(tasks: CodingTasks) -> None:
     tasks.start("proj", "Fix add")
     out = tools(tasks)["coding.task_list"].handler({})
     assert "repos: proj" in out and "open proj: Fix add" in out
+
+
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [(b"x" * 8100, "split_task_for_full_review"), (b"a\x00b", "binary_diff_not_reviewable")],
+)
+def test_unreviewable_changes_block_preview_and_commit(
+    tasks: CodingTasks, payload: bytes, error: str
+) -> None:
+    task = tasks.start("proj", "Review the complete patch")
+    (tasks.root / task.id / "extra.dat").write_bytes(payload)
+    with pytest.raises(ToolError, match=error):
+        tools(tasks)["coding.task_diff"].handler({"task": task.id})
+    with pytest.raises(ToolError, match=error):
+        tasks.commit(task.id, "0" * 64)
