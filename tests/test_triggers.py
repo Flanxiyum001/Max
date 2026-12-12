@@ -182,6 +182,19 @@ def test_tick_respects_pending_run_cap(store: TaskStore) -> None:
                     output="backlog",
                 )
             )
+    # A newer dismissal hides one pending row from the default history page.
+    with sessions.begin() as session:
+        session.add(
+            TriggerRun(
+                id=str(uuid4()),
+                owner_id="owner",
+                rule_id=rule.id,
+                kind="briefing.daily",
+                state="dismissed",
+                output="recent",
+                created_at=datetime(2099, 1, 1, tzinfo=UTC),
+            )
+        )
     assert service.tick("owner", MOMENT) == 0
     with sessions.begin() as session:
         oldest = session.scalar(
@@ -479,3 +492,29 @@ def test_trigger_api_promote_run_without_proposal_409(store: TaskStore) -> None:
     promoted = client.post(f"/v1/triggers/runs/{runs[0]['id']}/promote", headers=AUTH)
     assert promoted.status_code == 409
     assert promoted.json()["detail"] == "run_not_promotable"
+
+
+def test_older_tick_cannot_reopen_a_minute(store: TaskStore) -> None:
+    service = _service(store)
+    service.add_rule("owner", "briefing.daily", "* * * * *")
+    assert service.tick("owner", MOMENT) == 1
+    assert service.tick("owner", MOMENT.replace(minute=29)) == 0
+    assert service.tick("owner", MOMENT) == 0
+
+
+def test_loop_recovers_on_next_interval(store: TaskStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _service(store)
+    loop = TriggerLoop(service)
+    waits = iter([False, False, True])
+    calls = []
+
+    def tick(owner_id: str) -> int:
+        calls.append(owner_id)
+        if len(calls) == 1:
+            raise RuntimeError("temporary failure")
+        return 0
+
+    monkeypatch.setattr(loop._stop, "wait", lambda timeout: next(waits))
+    monkeypatch.setattr(service, "tick", tick)
+    loop._run()
+    assert calls == ["owner", "owner"]
