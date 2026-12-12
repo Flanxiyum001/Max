@@ -47,6 +47,8 @@ def test_limits_and_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fai
 
 @pytest.mark.skipif(os.getenv("MAX_TEST_DOCKER") != "1", reason="requires local verifier image")
 def test_live_container(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Capture Docker startup diagnostics in this disposable CI fixture only.
+    monkeypatch.setattr(task_sandbox.subprocess, "DEVNULL", None)
     monkeypatch.setenv("MAX_HOST_ONLY", "private")
     tmp_path.chmod(0o755)
     (tmp_path / "test_boundary.py").write_text(
