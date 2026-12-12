@@ -57,7 +57,12 @@ def test_effectful_tools_need_approval(tasks: CodingTasks) -> None:
         assert risks[f"coding.task_{name}"] is ToolRisk.READ_ONLY
 
 
-def test_full_flow_leaves_owner_checkout_untouched(tasks: CodingTasks, repo: Path) -> None:
+def test_full_flow_leaves_owner_checkout_untouched(
+    tasks: CodingTasks, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "max_core.coding_task.verify_task", lambda tree, runner, target: "exit_code=0"
+    )
     t = tools(tasks)
     task = tasks.start("proj", "Fix add")
     t["coding.task_edit"].handler(
