@@ -32,7 +32,11 @@ MAX Trust approval, from the device you are on.
 * Git runs with hooks, fsmonitor and signing disabled, transport protocols
   forbidden, inherited `GIT_*` variables cleared, and no prompts. Repo hooks
   never run, even on commit.
-* At most 8 open tasks. Diffs are capped at 400 KB.
+* At most 8 open tasks. The 400 KB patch ceiling is an outer bound.
+  Preview and commit both reject binary changes and reviews exceeding 8,000
+  characters including the digest and stats. Split larger tasks into smaller
+  changes. Git text conversion is disabled and full object IDs bind the review
+  to the staged files. Refresh any review made before this change.
 * Nothing is pushed, merged or deployed. A draft PR is a separate owner step.
 
 ## Not in this slice

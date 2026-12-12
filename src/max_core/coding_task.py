@@ -84,11 +84,13 @@ def _git(cwd: Path, *args: str, timeout: float = 30) -> str:
             ["git", *_SAFE_GIT, *args],
             cwd=cwd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=timeout,
             check=False,
             env=env,
         )
+    except UnicodeDecodeError:
+        raise ToolError("git_output_not_utf8") from None
     except subprocess.TimeoutExpired:
         raise ToolError("git_timeout") from None
     except OSError:
@@ -162,12 +164,27 @@ class CodingTasks:
     def diff(self, task_id: str) -> tuple[str, str, str]:
         """(stat, patch, sha256) of everything changed in the worktree vs. its base."""
         task, tree = self._open(task_id)
-        _git(tree, "add", "-A", "--", ".")
-        patch = _git(tree, "diff", "--cached", "--no-color", "--no-ext-diff", task.base)
+        _git(tree, "add", "-A", "--", ".", ":(exclude,glob)**/__pycache__/**")
+        flags = (
+            "diff",
+            "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            "--full-index",
+        )
+        stats = _git(tree, *flags, "--numstat", "-z", task.base)
+        if any(row.startswith("-\t-\t") for row in stats.split("\0")):
+            raise ToolError("binary_diff_not_reviewable")
+        patch = _git(tree, *flags, task.base)
         if len(patch.encode()) > _MAX_DIFF_BYTES:
             raise ToolError("diff_too_large")
-        stat = _git(tree, "diff", "--cached", "--stat", "--no-color", task.base)
-        return stat, patch, hashlib.sha256(patch.encode()).hexdigest()
+        stat = _git(tree, *flags, "--stat", task.base)
+        digest = hashlib.sha256(patch.encode()).hexdigest()
+        if len(f"diff_sha256={digest}\n{stat}\n{patch}") > MAX_RESULT_CHARS:
+            raise ToolError("split_task_for_full_review")
+        return stat, patch, digest
 
     def commit(self, task_id: str, diff_sha256: str) -> CodingTask:
         if not isinstance(diff_sha256, str) or _SHA.fullmatch(diff_sha256) is None:
@@ -246,7 +263,7 @@ def coding_task_tools(tasks: CodingTasks) -> tuple[Tool, ...]:
         if not patch:
             return "no changes yet"
         head = f"diff_sha256={digest}\n{stat}\n"
-        return (head + patch)[:MAX_RESULT_CHARS]
+        return head + patch
 
     def commit(args: Mapping[str, Any]) -> str:
         task = tasks.commit(args["task"], args["diff_sha256"])
