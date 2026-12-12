@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -306,22 +306,51 @@ class TriggerService:
             due = [
                 (rule.id, rule.kind)
                 for rule in rules
-                if cron_matches(rule.schedule, now) and rule.last_fired_minute != current
+                if cron_matches(rule.schedule, now) and (rule.last_fired_minute or "") < current
             ]
         if not due:
             return 0
-        pending = sum(1 for run in self.runs(owner_id) if run.state == "pending_review")
+        backlog = (
+            select(func.count())
+            .select_from(TriggerRun)
+            .where(TriggerRun.owner_id == owner_id, TriggerRun.state == "pending_review")
+        )
+        with self._sessions() as session:
+            if (session.scalar(backlog) or 0) >= _MAX_PENDING_RUNS:
+                return 0
         fired = 0
         for rule_id, kind in due:
-            if pending >= _MAX_PENDING_RUNS:
-                break
             action = self._observe(owner_id, kind)
             with self._sessions.begin() as session:
-                record = session.get(TriggerRule, rule_id)
-                if record is None or record.last_fired_minute == current:
+                # Serialize competing rules for the final slot. SQLite serializes
+                # writers at UPDATE, PostgreSQL needs an ordered owner-wide lock.
+                if self._engine.dialect.name == "postgresql":
+                    session.scalars(
+                        select(TriggerRule.id)
+                        .where(TriggerRule.owner_id == owner_id)
+                        .order_by(TriggerRule.id)
+                        .with_for_update()
+                    ).all()
+                claimed = session.scalar(
+                    update(TriggerRule)
+                    .where(
+                        TriggerRule.id == rule_id,
+                        TriggerRule.owner_id == owner_id,
+                        TriggerRule.enabled.is_(True),
+                        or_(
+                            TriggerRule.last_fired_minute.is_(None),
+                            TriggerRule.last_fired_minute < current,
+                        ),
+                    )
+                    .values(last_fired_minute=current, updated_at=utc_now())
+                    .returning(TriggerRule.id)
+                )
+                if claimed is None:
                     continue
-                record.last_fired_minute = current
-                record.updated_at = utc_now()
+                pending = session.scalar(backlog) or 0
+                if pending >= _MAX_PENDING_RUNS:
+                    session.rollback()
+                    break
                 session.add(
                     TriggerRun(
                         id=str(uuid4()),
@@ -332,8 +361,9 @@ class TriggerService:
                         proposal_json=action.proposal_json,
                     )
                 )
-            pending += 1
             fired += 1
+            if pending + 1 >= _MAX_PENDING_RUNS:
+                break
         return fired
 
     def _observe(self, owner_id: str, kind: str) -> _Action:
@@ -432,7 +462,7 @@ class TriggerLoop:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        if self._thread is not None:
+        if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="max-trigger-loop", daemon=True)
@@ -442,6 +472,8 @@ class TriggerLoop:
         self._stop.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout_seconds)
+            if self._thread.is_alive():
+                return
         self._thread = None
 
     def _run(self) -> None:
@@ -449,4 +481,4 @@ class TriggerLoop:
             try:
                 self._service.tick(self._owner_id)
             except Exception:  # noqa: BLE001 - the loop must never die from one bad tick
-                return
+                continue
