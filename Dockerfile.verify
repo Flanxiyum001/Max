@@ -1,0 +1,4 @@
+FROM python:3.12-slim
+RUN python -m pip install --no-cache-dir pytest==8.4.2 ruff==0.14.10 mypy==1.19.1
+USER 65534:65534
+WORKDIR /work

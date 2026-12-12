@@ -18,7 +18,7 @@ listed path is a git repo.
 2. `coding.task_read` / `coding.task_search`: read-only.
 3. `coding.task_edit` / `coding.task_write`: confined edits (no dotfiles,
    secrets, absolute paths, `..`, or symlink escape).
-4. `coding.task_verify`: `pytest`, `ruff` or `mypy` in the worktree (45 s).
+4. `coding.task_verify`: `pytest`, `ruff` or `mypy` in an offline container (45 s).
 5. `coding.task_diff`: full diff + `diff_sha256`. MAX shows this to you.
 6. `coding.task_commit(task, diff_sha256)`: commits **only** if the worktree
    still matches the diff you saw; otherwise `diff_changed_since_review`.
@@ -43,7 +43,28 @@ MAX Trust approval, from the device you are on.
 
 * Pushing the task branch and opening a draft PR from the phone (with passkey
   step-up from #33).
-* OS-level sandboxing of `task_verify` (the #32 child limits) and a network
-  egress allowlist for test runs: tests run as your user today, so verify only
-  code you'd run yourself.
 * A web orb panel listing tasks and diffs, and a real Windows/Hyprland proof.
+
+## Prepare the local verifier
+
+Use a local Docker engine with Linux containers and the default context.
+From the repository root in Bash or cmd.exe, build the trusted image once.
+
+```sh
+docker build -t max-task-verify:1 - < Dockerfile.verify
+```
+
+In PowerShell use `Get-Content -Raw Dockerfile.verify | docker build -t max-task-verify:1 -`.
+The build needs package access. Verification never pulls an image or falls
+back to host Python. The image includes only the runners and their dependencies.
+For project-specific imports, review and install dependencies in the image at
+build time. Treat control of the image tag and Docker daemon as trusted.
+
+Each approved coding.task_verify mounts the entire task tree read-only.
+Keep private data out of the tree. Files must be readable by UID 65534.
+Tests needing writes should use /tmp (64 MiB). The process has one CPU,
+512 MiB of RAM, 64 processes and no external network. Output is untrusted
+and limited to the last 200 log lines and 8,000 characters. Exit status
+comes from Docker. If cleanup fails, inspect stopped max-verify- containers.
+This boundary applies only to coding.task_verify. Other local workspace
+tools retain their existing behavior.

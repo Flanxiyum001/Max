@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from max_core.coding_tools import CodingWorkspace
+from max_core.task_sandbox import verify_task
 from max_core.tools import MAX_RESULT_CHARS, Tool, ToolError, ToolParam, ToolRisk
 
 _TASK_ID = re.compile(r"[0-9a-f]{12}\Z")
@@ -135,6 +136,10 @@ class CodingTasks:
         if not tree.is_dir():
             raise ToolError("worktree_missing")
         return task, tree
+
+    def verify(self, task_id: str, runner: str, target: str) -> str:
+        _, tree = self._open(task_id)
+        return verify_task(tree, runner, target)
 
     def workspace(self, task_id: str) -> CodingWorkspace:
         return CodingWorkspace(self._open(task_id)[1])
@@ -256,7 +261,7 @@ def coding_task_tools(tasks: CodingTasks) -> tuple[Tool, ...]:
         return tasks.workspace(args["task"]).write(args)
 
     def verify(args: Mapping[str, Any]) -> str:
-        return tasks.workspace(args["task"]).run_tests(args)
+        return tasks.verify(args["task"], args.get("runner", "pytest"), args.get("target", ""))
 
     def diff(args: Mapping[str, Any]) -> str:
         stat, patch, digest = tasks.diff(args["task"])
@@ -342,7 +347,7 @@ def coding_task_tools(tasks: CodingTasks) -> tuple[Tool, ...]:
         ),
         Tool(
             "coding.task_verify",
-            "Run pytest, ruff or mypy inside a coding task's worktree.",
+            "Run pytest, ruff or mypy in an offline read-only Docker container.",
             ToolRisk.EFFECTFUL,
             (
                 task_param,
