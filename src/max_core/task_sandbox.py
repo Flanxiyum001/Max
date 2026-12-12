@@ -82,6 +82,7 @@ def verify_task(tree: Path, runner: str, target: str) -> str:
             "--log-driver=local",
             "--log-opt=max-size=64k",
             "--log-opt=max-file=1",
+            "--log-opt=compress=false",
             "--mount",
             f"type=bind,source={root},target=/work,readonly,bind-recursive=disabled",
             "--workdir=/work",
