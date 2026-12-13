@@ -339,6 +339,7 @@ class QtMicrophoneRecorder:
         self._recording = False
         self._active_source: _QtAudioSourceProtocol | None = None
         self._active_buffer: _QtBufferProtocol | None = None
+        self._capture_skip_bytes = 0
         self._active_sample_rate = sample_rate
         self._active_channels = channels
         self._available = False
@@ -512,6 +513,7 @@ class QtMicrophoneRecorder:
 
             self._active_source = source
             self._active_buffer = buf
+            self._capture_skip_bytes = 0
             self._recording = True
             return True
 
@@ -631,6 +633,18 @@ class QtMicrophoneRecorder:
             rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
             return position, rms / 32768
 
+    def keep_recent_audio(self, milliseconds: int) -> None:
+        """Mark older playback-monitor audio for discard, retaining speech pre-roll."""
+        with self._lock:
+            if self._recording and self._active_buffer is not None:
+                size = getattr(self._active_buffer.data(), "size", None)
+                if callable(size):
+                    frame = 2 * self._active_channels
+                    cutoff = max(
+                        0, int(size()) - self._active_sample_rate * frame * milliseconds // 1000
+                    )
+                    self._capture_skip_bytes = cutoff - cutoff % frame
+
     def stop_and_drain(self) -> list[bytes]:
         with self._lock:
             if not self._recording:
@@ -654,7 +668,7 @@ class QtMicrophoneRecorder:
                     if len(raw_view) > MAX_INPUT_AUDIO_BYTES:
                         del raw_view
                         raise VoiceError("audio_limit_exceeded")
-                    raw_data.extend(raw_view)
+                    raw_data.extend(memoryview(raw_view)[self._capture_skip_bytes :])
                     del raw_view
             finally:
                 self._wipe_buffer(buf)

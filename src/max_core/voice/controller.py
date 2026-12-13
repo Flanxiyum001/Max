@@ -280,6 +280,23 @@ class VoiceController:
             self._remote_stt_consent = False
 
     def start_push_to_talk(self, *, direct_user_gesture: bool = True) -> bool:
+        return self._start_capture(direct_user_gesture, preserve_playback=False)
+
+    def start_local_call_monitor(self, *, owner_started_call: bool) -> bool:
+        """Listen during playback only inside an explicit local-only call."""
+        if self._stt.requires_remote_upload:
+            return False
+        return self._start_capture(owner_started_call, preserve_playback=True)
+
+    def discard_local_call_monitor(self) -> None:
+        """Discard the probe buffer without stopping speech output."""
+        with self._lock:
+            self._recording = False
+            self._remote_stt_consent = False
+            self._activation.revoke()
+            self._recorder.discard()
+
+    def _start_capture(self, direct_user_gesture: bool, *, preserve_playback: bool) -> bool:
         with self._lock:
             if self._recording:
                 return False
@@ -302,7 +319,8 @@ class VoiceController:
 
             try:
                 now = self._now_ms()
-                self.interrupt_speech()
+                if not preserve_playback:
+                    self.interrupt_speech()
                 self._activation.arm(
                     owner_opted_in=self._owner_opted_in,
                     os_microphone_permission=self._os_microphone_permission,
@@ -330,7 +348,8 @@ class VoiceController:
 
             self._recording = True
             self._last_error = None
-            self._emit_orb(OrbState.LISTENING, now_ms=now)
+            if not preserve_playback:
+                self._emit_orb(OrbState.LISTENING, now_ms=now)
             return True
 
     async def stop_push_to_talk_and_transcribe_async(self) -> str | None:

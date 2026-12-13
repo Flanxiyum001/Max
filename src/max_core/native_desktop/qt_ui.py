@@ -41,6 +41,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QInputDialog,
@@ -69,7 +70,7 @@ from max_core.native_desktop.backend import (
     NativeDesktopCore,
     NativeDesktopError,
 )
-from max_core.native_desktop.dot_call import DotCallGate
+from max_core.native_desktop.dot_call import DotCallGate, HeadsetInterruptGate
 from max_core.native_desktop.dot_chat import DotConversation
 from max_core.native_desktop.title_bar import AccentStrip, IslandState, IslandTitleBar
 from max_core.presence.notifications import FocusState
@@ -388,6 +389,9 @@ class _MainThreadRecorderProxy(QObject):
     def recent_level(self) -> tuple[int, float]:
         return self._inner.recent_level()
 
+    def keep_recent_audio(self, milliseconds: int) -> None:
+        self._inner.keep_recent_audio(milliseconds)
+
     def mark_closing(self) -> None:
         self._closing = True
 
@@ -538,6 +542,8 @@ class MaxWindow(QMainWindow):
         self._dot_call_gate: DotCallGate | None = None
         self._dot_call_until = 0.0
         self._dot_call_speaking = False
+        self._dot_headset_gate: HeadsetInterruptGate | None = None
+        self._dot_monitor_started = 0.0
         self._dot_call_timer = QTimer(self)
         self._dot_call_timer.setInterval(90)
         self._dot_call_timer.timeout.connect(self._poll_dot_call)
@@ -722,7 +728,7 @@ class MaxWindow(QMainWindow):
             _label(
                 "Separate from Overview chat. The last 100 completed exchanges stay on this device. "
                 "Recent exchanges are sent to your configured AI provider for context. "
-                "Calls use local speech recognition and alternate between listening and speaking. "
+                "Calls use local speech recognition. Use headphones for voice interruptions. "
                 "This tab does not run tools or background tasks.",
                 "subtle",
             )
@@ -747,11 +753,20 @@ class MaxWindow(QMainWindow):
         self.dot_call_button = _button("Start Call", "secondary")
         self.dot_call_button.clicked.connect(self._toggle_dot_call)
         buttons.addWidget(self.dot_call_button)
+        self.dot_interrupt_button = _button("Stop & Listen", "secondary")
+        self.dot_interrupt_button.clicked.connect(self._interrupt_dot_call)
+        self.dot_interrupt_button.setEnabled(False)
+        buttons.addWidget(self.dot_interrupt_button)
         self.dot_clear_button = _button("Clear Dot history")
         self.dot_clear_button.clicked.connect(self._clear_dot)
         buttons.addWidget(self.dot_clear_button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
+        self.dot_headset = QCheckBox("I’m using headphones: enable voice interruptions")
+        self.dot_headset.setToolTip(
+            "The mic stays on while Max speaks. Leave off when using speakers."
+        )
+        layout.addWidget(self.dot_headset)
         QShortcut(QKeySequence("Ctrl+Return"), self.dot_input, activated=self._send_dot)
         return page
 
@@ -769,6 +784,8 @@ class MaxWindow(QMainWindow):
         self.dot_send_button.setEnabled(not blocked)
         self.dot_clear_button.setEnabled(not blocked)
         self.dot_call_button.setEnabled(self._dot_call_active or not busy)
+        self.dot_headset.setEnabled(not blocked)
+        self.dot_interrupt_button.setEnabled(self._dot_call_active and self._dot_call_speaking)
 
     def _toggle_dot_call(self) -> None:
         if self._dot_call_active:
@@ -829,8 +846,19 @@ class MaxWindow(QMainWindow):
             return
         if self._dot_call_speaking:
             if not self._voice.is_speaking:
+                self._discard_dot_monitor()
                 self._dot_call_speaking = False
+                self._set_dot_busy(False)
                 self._listen_on_dot_call()
+            elif self._dot_headset_gate is not None:
+                position, rms = self._voice.recorder.recent_level()
+                now = time.monotonic()
+                if self._dot_headset_gate.observe(position, rms):
+                    self._interrupt_dot_call()
+                elif now - self._dot_monitor_started >= 8:
+                    # Bound the recorder buffer and refresh the local activation lease.
+                    self._discard_dot_monitor()
+                    self._start_dot_monitor()
             return
         if self._dot_call_gate is None:
             return
@@ -847,12 +875,48 @@ class MaxWindow(QMainWindow):
             self.dot_status.setText("Call active · Transcribing…")
             self._run("dot_call_stt", self._voice.stop_push_to_talk_and_transcribe)
 
+    def _start_dot_monitor(self) -> None:
+        if (
+            self._dot_call_active
+            and self.dot_headset.isChecked()
+            and callable(getattr(self._voice.recorder, "keep_recent_audio", None))
+            and self._voice.start_local_call_monitor(owner_started_call=True)
+        ):
+            self._dot_headset_gate = HeadsetInterruptGate()
+            self._dot_monitor_started = time.monotonic()
+
+    def _discard_dot_monitor(self) -> None:
+        if self._dot_headset_gate is not None:
+            self._dot_headset_gate = None
+            self._voice.discard_local_call_monitor()
+
+    def _interrupt_dot_call(self) -> None:
+        if not self._dot_call_active or not self._dot_call_speaking:
+            return
+        self._voice.interrupt_speech()
+        self._dot_call_speaking = False
+        self._set_dot_busy(False)
+        if self._dot_headset_gate is not None and self._voice.is_recording:
+            self._voice.recorder.keep_recent_audio(550)
+            self._dot_headset_gate = None
+            now = time.monotonic()
+            remaining = max(1.0, 13 - (now - self._dot_monitor_started))
+            self._dot_call_gate = DotCallGate(
+                now, last_loud=now, frames=2, max_seconds=min(12, remaining)
+            )
+            self.dot_status.setText("Call active · Listening…")
+            self._sync_orb()
+            return
+        self._discard_dot_monitor()
+        self._listen_on_dot_call()
+
     def _end_dot_call(self, status: str) -> None:
         if not self._dot_call_active:
             return
         self._dot_call_cancel.set()
         self._dot_call_active = False
         self._dot_call_gate = None
+        self._dot_headset_gate = None
         self._dot_call_speaking = False
         self._dot_call_timer.stop()
         self._voice.revoke_microphone()
@@ -1792,6 +1856,8 @@ class MaxWindow(QMainWindow):
                 self._end_dot_call("Voice output unavailable. The reply is in your Dot chat.")
                 return
             self._dot_call_speaking = True
+            self._start_dot_monitor()
+            self._set_dot_busy(False)
             self.dot_status.setText("Call active · Max is speaking…")
             self._sync_orb()
         elif action in {"dot_load", "dot_send", "dot_clear"}:
