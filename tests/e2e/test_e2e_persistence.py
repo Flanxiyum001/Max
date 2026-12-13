@@ -896,7 +896,14 @@ def test_t1_f3_02_max_window_offscreen_shows_local_core_and_sqlite_storage_statu
         window.show()
         _pump_until(app, lambda: window.system_storage.text() != "Storage: checking…")
         assert window.isVisible()
-        assert window.stack.count() == 4
+        assert window.stack.count() == 5
+        assert [button.text().split()[-1] for button in window.nav] == [
+            "Overview",
+            "Tasks",
+            "Trust",
+            "System",
+            "Dot",
+        ]
         assert window.online.text() == "●  LOCAL CORE ACTIVE"
         assert window.system_core.text() == "Core: Core online (in-process)"
         assert window.system_storage.text() == "Storage: Local SQLite ready"
