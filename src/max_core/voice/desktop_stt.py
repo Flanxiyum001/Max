@@ -608,6 +608,29 @@ class QtMicrophoneRecorder:
                 pass
         self._wipe_buffer(buf)
 
+    def recent_level(self) -> tuple[int, float]:
+        """Sample recent PCM on the owning Qt thread without consuming it."""
+        with self._lock:
+            buf = self._active_buffer
+            if not self._recording or buf is None:
+                return 0, 0.0
+            data = buf.data()
+            # Keep the Python copy limited to the most recent 70 ms of microphone data.
+            size, tail = getattr(data, "size", None), getattr(data, "right", None)
+            if not callable(size) or not callable(tail):
+                return 0, 0.0
+            position = int(size())
+            sample_bytes = min(
+                position, self._active_sample_rate * self._active_channels * 14 // 100
+            )
+            sample_bytes -= sample_bytes % 2
+            if not sample_bytes:
+                return position, 0.0
+            samples = array.array("h")
+            samples.frombytes(bytes(tail(sample_bytes)))
+            rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+            return position, rms / 32768
+
     def stop_and_drain(self) -> list[bytes]:
         with self._lock:
             if not self._recording:

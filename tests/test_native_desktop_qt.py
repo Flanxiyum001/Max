@@ -141,3 +141,72 @@ def test_dot_tab_loads_and_stays_separate_from_overview(
     finally:
         window.close()
         app.processEvents()
+
+
+def test_dot_call_blocks_remote_stt_and_ends_on_navigation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    app, window = _window(monkeypatch)
+    from max_core.native_desktop.dot_chat import DotConversation
+
+    def no_chat():
+        raise AssertionError("starting the call must not contact the chat provider")
+
+    window._dot = DotConversation(no_chat, tmp_path / "dot.sqlite3")
+    controller = window._voice
+
+    class FakeVoice:
+        stt = SimpleNamespace(available=True, requires_remote_upload=True)
+        recorder = SimpleNamespace(recent_level=lambda: (0, 0.0))
+        is_recording = False
+        is_speaking = False
+        started = 0
+
+        def start_push_to_talk(self, *, direct_user_gesture: bool) -> bool:
+            assert direct_user_gesture
+            self.started += 1
+            self.is_recording = True
+            return True
+
+        def capabilities(self):
+            return SimpleNamespace(tts_available=True)
+
+        def revoke_microphone(self):
+            self.is_recording = False
+
+        def orb_view(self, *, quiet_mode):
+            return controller.orb_view(quiet_mode=quiet_mode)
+
+    fake = FakeVoice()
+    try:
+        window.show()
+        window.switch(4)
+        assert window._pool.waitForDone(5000)
+        app.processEvents()
+        window._voice = fake
+        window.dot_call_button.click()
+        assert fake.started == 0
+        assert "local speech recognition" in window.dot_status.text()
+        fake.stt.requires_remote_upload = False
+        window.dot_call_button.click()
+        assert fake.started == 1 and fake.is_recording
+        assert window.dot_call_button.text() == "Hang Up"
+        window.switch(0)
+        assert not fake.is_recording and not window._dot_call_timer.isActive()
+
+        window.switch(4)
+        assert window._pool.waitForDone(5000)
+        app.processEvents()
+        window.dot_call_button.click()
+        assert fake.started == 2
+        window._set_dot_busy(True)  # simulate a transcription already in flight
+        window.dot_call_button.click()
+        window._done(-1, "dot_call_stt", "must not submit after hang-up")
+        assert not window._dot_call_active and not window._dot_busy
+        assert not window._running
+    finally:
+        window._voice = controller
+        window.close()
+        app.processEvents()

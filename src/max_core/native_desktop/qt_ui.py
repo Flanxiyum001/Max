@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,7 @@ from max_core.native_desktop.backend import (
     NativeDesktopCore,
     NativeDesktopError,
 )
+from max_core.native_desktop.dot_call import DotCallGate
 from max_core.native_desktop.dot_chat import DotConversation
 from max_core.native_desktop.title_bar import AccentStrip, IslandState, IslandTitleBar
 from max_core.presence.notifications import FocusState
@@ -383,6 +385,9 @@ class _MainThreadRecorderProxy(QObject):
         self._closing = False
         self._invoke.connect(self._execute_on_main, Qt.ConnectionType.QueuedConnection)
 
+    def recent_level(self) -> tuple[int, float]:
+        return self._inner.recent_level()
+
     def mark_closing(self) -> None:
         self._closing = True
 
@@ -528,6 +533,14 @@ class MaxWindow(QMainWindow):
             lambda: AssistantChatService(self._config, transport=resolved_transport)
         )
         self._dot_busy = False
+        self._dot_call_active = False
+        self._dot_call_cancel = threading.Event()
+        self._dot_call_gate: DotCallGate | None = None
+        self._dot_call_until = 0.0
+        self._dot_call_speaking = False
+        self._dot_call_timer = QTimer(self)
+        self._dot_call_timer.setInterval(90)
+        self._dot_call_timer.timeout.connect(self._poll_dot_call)
 
         self._orb_reducer = OrbReducer(device_id="desktop")
         self._recorder_proxy: _MainThreadRecorderProxy | None = None
@@ -709,6 +722,7 @@ class MaxWindow(QMainWindow):
             _label(
                 "Separate from Overview chat. The last 100 completed exchanges stay on this device. "
                 "Recent exchanges are sent to your configured AI provider for context. "
+                "Calls use local speech recognition and alternate between listening and speaking. "
                 "This tab does not run tools or background tasks.",
                 "subtle",
             )
@@ -730,6 +744,9 @@ class MaxWindow(QMainWindow):
         self.dot_send_button = _button("Send", "primary")
         self.dot_send_button.clicked.connect(self._send_dot)
         buttons.addWidget(self.dot_send_button)
+        self.dot_call_button = _button("Start Call", "secondary")
+        self.dot_call_button.clicked.connect(self._toggle_dot_call)
+        buttons.addWidget(self.dot_call_button)
         self.dot_clear_button = _button("Clear Dot history")
         self.dot_clear_button.clicked.connect(self._clear_dot)
         buttons.addWidget(self.dot_clear_button)
@@ -747,26 +764,119 @@ class MaxWindow(QMainWindow):
 
     def _set_dot_busy(self, busy: bool) -> None:
         self._dot_busy = busy
-        self.dot_input.setReadOnly(busy)
-        self.dot_send_button.setEnabled(not busy)
-        self.dot_clear_button.setEnabled(not busy)
+        blocked = busy or self._dot_call_active
+        self.dot_input.setReadOnly(blocked)
+        self.dot_send_button.setEnabled(not blocked)
+        self.dot_clear_button.setEnabled(not blocked)
+        self.dot_call_button.setEnabled(self._dot_call_active or not busy)
+
+    def _toggle_dot_call(self) -> None:
+        if self._dot_call_active:
+            self._end_dot_call("Call ended.")
+            return
+        if self._dot_busy or self._closing or self.stack.currentIndex() != 4:
+            return
+        if self._quiet:
+            self.dot_status.setText("Turn off Quiet mode to start a call.")
+            return
+        if self._voice.is_recording or any(
+            job.action == "stt_transcribe" for job in self._running.values()
+        ):
+            self.dot_status.setText("Finish Overview recording before starting a Dot call.")
+            return
+        if not callable(getattr(self._voice.recorder, "recent_level", None)):
+            self.dot_status.setText("Dot calls need the native desktop microphone.")
+            return
+        if not self._voice.stt.available or self._voice.stt.requires_remote_upload:
+            self.dot_status.setText("Set up local speech recognition to start a Dot call.")
+            return
+        if not self._voice.capabilities().tts_available:
+            self.dot_status.setText("Set up voice output to start a Dot call.")
+            return
+        self._dot_call_cancel = threading.Event()
+        self._dot_call_active = True
+        self._dot_call_until = time.monotonic() + 480
+        self.dot_call_button.setText("Hang Up")
+        self._set_dot_busy(False)
+        self._dot_call_timer.start()
+        self._listen_on_dot_call()
+
+    def _listen_on_dot_call(self) -> None:
+        if not self._dot_call_active:
+            return
+        if (
+            self._closing
+            or self._quiet
+            or self.stack.currentIndex() != 4
+            or time.monotonic() >= self._dot_call_until
+            or self._voice.stt.requires_remote_upload
+        ):
+            self._end_dot_call("Call ended.")
+            return
+        # Only the bounded, explicit Start Call session may get here.
+        if not self._voice.start_push_to_talk(direct_user_gesture=True):
+            self._end_dot_call("Couldn’t start the microphone.")
+            return
+        self._dot_call_gate = DotCallGate(time.monotonic())
+        self.dot_status.setText("Call active · Listening…")
+        self._sync_orb()
+
+    def _poll_dot_call(self) -> None:
+        if not self._dot_call_active:
+            return
+        if not self.isVisible() or self.isMinimized() or time.monotonic() >= self._dot_call_until:
+            self._end_dot_call("Call ended.")
+            return
+        if self._dot_call_speaking:
+            if not self._voice.is_speaking:
+                self._dot_call_speaking = False
+                self._listen_on_dot_call()
+            return
+        if self._dot_call_gate is None:
+            return
+        if not self._voice.is_recording:
+            self._end_dot_call("Microphone disconnected. Call ended.")
+            return
+        position, rms = self._voice.recorder.recent_level()
+        step = self._dot_call_gate.poll(time.monotonic(), position, rms)
+        if step == "idle":
+            self._end_dot_call("Call ended after silence.")
+        elif step == "transcribe":
+            self._dot_call_gate = None
+            self._set_dot_busy(True)
+            self.dot_status.setText("Call active · Transcribing…")
+            self._run("dot_call_stt", self._voice.stop_push_to_talk_and_transcribe)
+
+    def _end_dot_call(self, status: str) -> None:
+        if not self._dot_call_active:
+            return
+        self._dot_call_cancel.set()
+        self._dot_call_active = False
+        self._dot_call_gate = None
+        self._dot_call_speaking = False
+        self._dot_call_timer.stop()
+        self._voice.revoke_microphone()
+        self.dot_call_button.setText("Start Call")
+        self.dot_status.setText(status)
+        self._set_dot_busy(self._dot_busy)
+        self._sync_orb()
 
     def _load_dot(self) -> None:
-        if not self._dot_busy:
+        if not self._dot_busy and not self._dot_call_active:
             self._set_dot_busy(True)
             self.dot_status.setText("Loading saved conversation…")
             self._run("dot_load", self._dot.transcript)
 
     def _send_dot(self) -> None:
         message = self.dot_input.toPlainText().strip()
-        if not message or self._dot_busy or self._closing:
+        if not message or self._dot_busy or self._dot_call_active or self._closing:
             return
         self._set_dot_busy(True)
         self.dot_status.setText("Waiting for Max…")
         self._run("dot_send", lambda: (self._dot.send(message), self._dot.transcript()))
 
     def _clear_dot(self) -> None:
-        if self._dot_busy or self._closing:
+        if self._dot_busy or self._dot_call_active or self._closing:
             return
         answer = QMessageBox.question(
             self, "Clear Dot history?", "Remove this Dot conversation from Max on this device?"
@@ -1238,6 +1348,8 @@ class MaxWindow(QMainWindow):
         self.title_bar.set_history(
             self._history_index > 0, self._history_index < len(self._history) - 1
         )
+        if index != 4:
+            self._end_dot_call("Call ended when you left the Dot tab.")
         self.stack.setCurrentIndex(index)
         self.crumb.setText("MAX  /  " + ("Overview", "Tasks", "Trust", "System", "Dot")[index])
         self.command_footer.setVisible(index != 4)
@@ -1275,6 +1387,7 @@ class MaxWindow(QMainWindow):
     def toggle_quiet(self) -> None:
         self._quiet = not self._quiet
         if self._quiet:
+            self._end_dot_call("Call ended when Quiet mode turned on.")
             self._voice.revoke_microphone()
             self.ptt_button.setText("Push to Talk")
             self.ptt_button.setEnabled(True)
@@ -1433,7 +1546,12 @@ class MaxWindow(QMainWindow):
                 self.notice.setText("Action paused awaiting your approval in the Trust Inbox tab.")
             else:
                 self.notice.setText(self._default_notice_text())
-            if self._speak_enabled and not self._quiet and result.reply.strip():
+            if (
+                self._speak_enabled
+                and not self._quiet
+                and not self._dot_call_active
+                and result.reply.strip()
+            ):
                 if self._voice.speak_text(result.reply):
                     self._speak_poll_timer.start()
         else:
@@ -1641,6 +1759,41 @@ class MaxWindow(QMainWindow):
                 self.events_list.addItem(f"{kind}    •    Revision {revision}")
             if not value:
                 self.events_list.addItem("No recorded events.")
+        elif action == "dot_call_stt":
+            if not self._dot_call_active:
+                self._set_dot_busy(False)
+                return
+            if not isinstance(value, str) or not value.strip():
+                self._set_dot_busy(False)
+                self._end_dot_call("Couldn’t transcribe that turn. Start a new call to retry.")
+                return
+            self.dot_status.setText("Call active · Thinking…")
+            cancelled = self._dot_call_cancel
+
+            def reply_to_call():
+                if cancelled.is_set():
+                    return None
+                return self._dot.send(value), self._dot.transcript()
+
+            self._run("dot_call_reply", reply_to_call)
+        elif action == "dot_call_reply":
+            if value is None:
+                self._set_dot_busy(False)
+                return
+            reply, turns = value
+            self._show_dot_transcript(turns)
+            self._set_dot_busy(False)
+            if not self._dot_call_active:
+                return
+            if not reply.saved or not reply.result.ok:
+                self._end_dot_call("Couldn’t finish the call turn. Check your chat provider.")
+                return
+            if not self._voice.speak_text(reply.result.reply):
+                self._end_dot_call("Voice output unavailable. The reply is in your Dot chat.")
+                return
+            self._dot_call_speaking = True
+            self.dot_status.setText("Call active · Max is speaking…")
+            self._sync_orb()
         elif action in {"dot_load", "dot_send", "dot_clear"}:
             self._set_dot_busy(False)
             if action == "dot_load":
@@ -1713,6 +1866,10 @@ class MaxWindow(QMainWindow):
                 f"MCP action failed ({code}). Check endpoint, credentials and reviewed schema."
             )
             self._refresh_mcp_list()
+        if action.startswith("dot_call_"):
+            self._set_dot_busy(False)
+            self._end_dot_call("The call couldn’t continue. Please try again.")
+            return
         if action.startswith("dot_"):
             self._set_dot_busy(False)
             self.dot_status.setText("The Dot conversation couldn’t be accessed. Try again.")
@@ -1811,6 +1968,7 @@ class MaxWindow(QMainWindow):
 
     def closeEvent(self, event: Any) -> None:
         self._closing = True
+        self._end_dot_call("Call ended.")
         self._speak_poll_timer.stop()
         if self._recorder_proxy is not None:
             self._recorder_proxy.mark_closing()
