@@ -141,3 +141,113 @@ def test_dot_tab_loads_and_stays_separate_from_overview(
     finally:
         window.close()
         app.processEvents()
+
+
+def test_dot_call_blocks_remote_stt_and_ends_on_navigation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    app, window = _window(monkeypatch)
+    from max_core.native_desktop.dot_chat import DotConversation
+
+    def no_chat():
+        raise AssertionError("starting the call must not contact the chat provider")
+
+    window._dot = DotConversation(no_chat, tmp_path / "dot.sqlite3")
+    controller = window._voice
+
+    class FakeVoice:
+        stt = SimpleNamespace(available=True, requires_remote_upload=True)
+
+        def __init__(self):
+            self.position = 0
+            self.kept_ms = None
+            self.recorder = SimpleNamespace(
+                recent_level=self.recent_level, keep_recent_audio=self.keep_recent_audio
+            )
+
+        def recent_level(self):
+            self.position += 100
+            return self.position, 0.04
+
+        def keep_recent_audio(self, milliseconds):
+            self.kept_ms = milliseconds
+
+        def start_local_call_monitor(self, *, owner_started_call):
+            assert owner_started_call
+            self.is_recording = True
+            return True
+
+        def interrupt_speech(self):
+            self.is_speaking = False
+
+        def speak_text(self, _reply):
+            self.is_speaking = True
+            return True
+
+        is_recording = False
+        is_speaking = False
+        started = 0
+
+        def start_push_to_talk(self, *, direct_user_gesture: bool) -> bool:
+            assert direct_user_gesture
+            self.started += 1
+            self.is_recording = True
+            return True
+
+        def capabilities(self):
+            return SimpleNamespace(tts_available=True)
+
+        def revoke_microphone(self):
+            self.is_recording = False
+
+        def orb_view(self, *, quiet_mode):
+            return controller.orb_view(quiet_mode=quiet_mode)
+
+    fake = FakeVoice()
+    try:
+        window.show()
+        window.switch(4)
+        assert window._pool.waitForDone(5000)
+        app.processEvents()
+        window._voice = fake
+        window.dot_call_button.click()
+        assert fake.started == 0
+        assert "local speech recognition" in window.dot_status.text()
+        fake.stt.requires_remote_upload = False
+        window.dot_call_button.click()
+        assert fake.started == 1 and fake.is_recording
+        assert window.dot_call_button.text() == "Hang Up"
+        window.switch(0)
+        assert not fake.is_recording and not window._dot_call_timer.isActive()
+
+        window.switch(4)
+        assert window._pool.waitForDone(5000)
+        app.processEvents()
+        window.dot_call_button.click()
+        assert fake.started == 2
+        window._set_dot_busy(True)  # simulate a transcription already in flight
+        window.dot_call_button.click()
+        window._done(-1, "dot_call_stt", "must not submit after hang-up")
+        assert not window._dot_call_active and not window._dot_busy
+        assert all(work.action != "dot_call_reply" for work in window._running.values())
+
+        window.dot_headset.setChecked(True)
+        window.dot_call_button.click()
+        fake.is_recording = False  # first utterance already transcribed
+        window._dot_call_gate = None
+        reply = SimpleNamespace(saved=True, result=SimpleNamespace(ok=True, reply="A long answer"))
+        window._done(-1, "dot_call_reply", (reply, ()))
+        assert fake.is_speaking and fake.is_recording
+        for _ in range(3):
+            window._poll_dot_call()
+        assert not fake.is_speaking and fake.is_recording
+        assert fake.kept_ms == 550
+        assert window._dot_call_gate is not None
+        window.dot_call_button.click()
+        assert not fake.is_recording
+    finally:
+        window._voice = controller
+        window.close()
+        app.processEvents()
