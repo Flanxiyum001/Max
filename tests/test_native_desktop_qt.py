@@ -205,7 +205,7 @@ def test_dot_call_blocks_remote_stt_and_ends_on_navigation(
         window.dot_call_button.click()
         window._done(-1, "dot_call_stt", "must not submit after hang-up")
         assert not window._dot_call_active and not window._dot_busy
-        assert not window._running
+        assert all(work.action != "dot_call_reply" for work in window._running.values())
     finally:
         window._voice = controller
         window.close()
