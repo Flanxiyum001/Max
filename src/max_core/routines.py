@@ -67,12 +67,13 @@ class Routines:
             )
             for kind, title, time, days, enabled in DEFAULTS:
                 if kind == "morning":
-                    raw = env.get("MAX_BRIEF_TIME", time)
-                    if raw.lower() in {"off", "no", "0", ""}:
+                    from max_core.proactive import brief_time
+
+                    configured = brief_time(env)
+                    if configured is None:
                         enabled = 0
                     else:
-                        clock(raw)
-                        time = raw
+                        time = configured.strftime("%H:%M")
                 db.execute(
                     "INSERT OR IGNORE INTO routines VALUES (?,?,?,?,?,?,?,0)",
                     (kind, kind, title, time, days, enabled, ""),

@@ -28,6 +28,17 @@ def test_restart_dedup_and_failed_retry(tmp_path: Path) -> None:
     assert restarted.tick(lambda *_: "ready", at(3, 11)) == 1
     assert restarted.snapshot()["updates"][0]["content"] == "ready"
     assert restarted.tick(lambda *_: "duplicate", at(4)) == 0
+    assert restarted.take_update() == "ready"
+    assert restarted.take_update() is None
+    assert restarted.snapshot()["updates"][0]["content"] == "ready"
+
+
+def test_legacy_time_configuration_and_saved_preferences(tmp_path: Path) -> None:
+    r = Routines(tmp_path, {"MAX_BRIEF_TIME": "8:30"})
+    morning = next(x for x in r.snapshot()["routines"] if x["kind"] == "morning")
+    assert morning["time"] == "08:30"
+    Routines(tmp_path, {"MAX_BRIEF_TIME": "09:30"})
+    assert next(x for x in r.snapshot()["routines"] if x["kind"] == "morning")["time"] == "08:30"
 
 
 def test_concurrent_workers_generate_once(tmp_path: Path) -> None:

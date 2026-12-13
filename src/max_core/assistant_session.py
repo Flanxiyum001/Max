@@ -1015,6 +1015,8 @@ class AssistantSession:
                 "memory": facts,
                 "goals": goals,
                 "standing_request": rule["instruction"],
+                "personal_context_permitted": personal,
+                "calendar_connected": personal and self.calendar is not None,
             },
             default=str,
         )[:18000]
