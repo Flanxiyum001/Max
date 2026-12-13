@@ -84,11 +84,12 @@ If no API key is configured, MAX still launches cleanly and shows an actionable 
 ### Native Desktop Window (`max_core.native_desktop`)
 - **Default orb:** `python -m max_core.native_desktop` opens M25's minimal local-only orb. The new cloud chat, local-tool and voice controls live in the separately opened `python -m max_core.native_desktop --dashboard` window until an explicitly reviewed orb integration is built.
 - **In-process Core bridge (`backend.py`)**: Uses FastAPI's in-process ASGI `TestClient` with an ephemeral per-run bearer token—no open TCP port, no external HTTP listener, and no browser token handoff.
-- **Four-tab workspace (`qt_ui.py`)**:
+- **Dashboard workspace (`qt_ui.py`)**:
   - **Overview**: Cyan/turquoise holographic orb (`IDENTITY.md`, driven by `OrbReducer`), live multi-turn assistant chat transcript, tool execution outcomes panel, voice controls, and provider/storage summary cards.
   - **Tasks**: Persistent Task Journal (`Local SQLite ready` or `Local PostgreSQL ready`) to queue tracked tasks (`1–500` characters) and inspect signed task timeline events across restarts.
   - **Trust**: Interactive **Trust Inbox** listing pending `ApprovalGrant` items persisted in the database, with explicit **Approve selected** and **Deny selected** buttons.
   - **System**: Live Core/storage readiness and honest capability inventory.
+  - **Dot**: A separate desktop text conversation that reopens across restarts. Keeps the last 100 completed exchanges in a local `dot_chat.sqlite3` file beside the default desktop data files; the configured AI provider receives recent turns for context. Clear Dot history from the tab without clearing Overview chat. No tool execution, scheduled work, ChatGPT sync, or voice in this tab.
 - **Command & chat bar**: Supports `/help`, `/status`, `/tasks`, `/trust`, `/tools`, `/voice`, and `/task <objective>`, and sends all other input to live assistant chat off the UI thread (`QThreadPool`).
 - **Quiet mode**: Stops orb animation in-window and revokes active microphone capture; it does not modify OS-level notification settings.
 

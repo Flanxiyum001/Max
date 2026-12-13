@@ -495,6 +495,21 @@ class AssistantChatService:
             self._history.clear()
             self._pending_approvals.clear()
 
+    def seed_plain_turns(self, turns: Sequence[tuple[str, str]]) -> None:
+        """Restore text turns into a new coordinator, never tool or approval state."""
+        bounded = turns[-(self._max_history_messages // 2) :]
+        groups = [
+            (
+                ChatMessage("user", _bound_message_text(user)),
+                ChatMessage("assistant", _bound_message_text(reply)),
+            )
+            for user, reply in bounded
+        ]
+        with self._lock:
+            if self._history or self._pending_approvals:
+                raise ValueError("can only seed an unused chat coordinator")
+            self._history.extend(groups)
+
     def history_len(self) -> int:
         with self._lock:
             return sum(len(group) for group in self._history)

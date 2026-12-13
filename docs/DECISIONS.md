@@ -141,3 +141,12 @@ orchestration live coding, real model access, or production readiness. A separat
 implementation agent and independent reviewing agent are used for this change.
 The owner's later explicit merge authorization supersedes historical contributor
 instructions where it applies; it never removes validation or live release gates.
+
+### Local Dot conversation (first slice)
+
+Use a separate text conversation in the native desktop dashboard, backed by a bounded local
+SQLite transcript. Keep Overview chat and the permission system unchanged: the Dot exposes
+no tools, wakes, cross-device APIs or ChatGPT data imports. Rebuild context from recent completed
+text turns with the existing provider and egress checks rather than persisting model requests,
+tool results or approvals. The UI states explicitly that recent turns go to the configured
+provider; local storage is not an encryption guarantee. This is not parity with ChatGPT Dot.

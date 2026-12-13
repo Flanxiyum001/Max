@@ -114,3 +114,30 @@ def test_system_frame_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
     assert window.title_bar.close_button.isHidden()
     window.close()
     app.processEvents()
+
+
+def test_dot_tab_loads_and_stays_separate_from_overview(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app, window = _window(monkeypatch)
+    from max_core.native_desktop.dot_chat import DotConversation
+
+    def no_chat():
+        raise AssertionError("opening the tab must not call the provider")
+
+    window._dot = DotConversation(no_chat, tmp_path / "dot.sqlite3")
+    try:
+        window.chat_transcript.setPlainText("Overview-only text")
+        window.nav[-1].click()
+        assert window.stack.currentIndex() == 4
+        assert window.command_footer.isHidden()
+        assert window._pool.waitForDone(5000)
+        app.processEvents()
+        assert window.dot_status.text() == "Ready"
+        assert not window.dot_transcript.toPlainText()
+        window.go_back()
+        assert not window.command_footer.isHidden()
+        assert window.chat_transcript.toPlainText() == "Overview-only text"
+    finally:
+        window.close()
+        app.processEvents()

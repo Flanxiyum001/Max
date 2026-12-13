@@ -68,6 +68,7 @@ from max_core.native_desktop.backend import (
     NativeDesktopCore,
     NativeDesktopError,
 )
+from max_core.native_desktop.dot_chat import DotConversation
 from max_core.native_desktop.title_bar import AccentStrip, IslandState, IslandTitleBar
 from max_core.presence.notifications import FocusState
 from max_core.presence.orb import OrbReducer, OrbState, OrbView, OrbVisibility
@@ -523,6 +524,11 @@ class MaxWindow(QMainWindow):
                 tool_executor=self._tool_executor if tool_executor is not None else None,
             )
 
+        self._dot = DotConversation(
+            lambda: AssistantChatService(self._config, transport=resolved_transport)
+        )
+        self._dot_busy = False
+
         self._orb_reducer = OrbReducer(device_id="desktop")
         self._recorder_proxy: _MainThreadRecorderProxy | None = None
         if voice_controller is not None:
@@ -613,8 +619,8 @@ class MaxWindow(QMainWindow):
         side.addSpacing(32)
         side.addWidget(_label("WORKSPACE", "eyebrow"))
         self.nav: list[QPushButton] = []
-        for index, name in enumerate(("Overview", "Tasks", "Trust", "System")):
-            button = _button(f"{('◈', '▤', '⬡', '⌘')[index]}   {name}", "nav")
+        for index, name in enumerate(("Overview", "Tasks", "Trust", "System", "Dot")):
+            button = _button(f"{('◈', '▤', '⬡', '⌘', '●')[index]}   {name}", "nav")
             button.setProperty("active", "true" if index == 0 else "false")
             button.clicked.connect(lambda _checked=False, n=index: self.switch(n))
             side.addWidget(button)
@@ -655,6 +661,7 @@ class MaxWindow(QMainWindow):
         self.stack.addWidget(self._scroll(self.build_tasks()))
         self.stack.addWidget(self._scroll(self.build_trust()))
         self.stack.addWidget(self._scroll(self.build_system()))
+        self.stack.addWidget(self._scroll(self.build_dot()))
         body.addWidget(self.stack, 1)
 
         footer, footer_layout = _panel()
@@ -675,14 +682,15 @@ class MaxWindow(QMainWindow):
         self.send_button.clicked.connect(self.send_chat)
         form.addWidget(self.send_button)
         footer_layout.addLayout(form)
+        self.command_footer = footer
         body.addWidget(footer)
         self.notice = _label(self._default_notice_text(), "sidebarNote")
         self.notice.setContentsMargins(20, 3, 15, 12)
         body.addWidget(self.notice)
         frame.addWidget(right, 1)
 
-        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.command.setFocus)
-        for i in range(4):
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_active_composer)
+        for i in range(5):
             QShortcut(
                 QKeySequence(f"Alt+{i + 1}"), self, activated=lambda number=i: self.switch(number)
             )
@@ -690,6 +698,82 @@ class MaxWindow(QMainWindow):
         self._sync_orb()
         self._sync_island()
         QTimer.singleShot(50, self.refresh)
+
+    def _focus_active_composer(self) -> None:
+        (self.dot_input if self.stack.currentIndex() == 4 else self.command).setFocus()
+
+    def build_dot(self) -> QWidget:
+        page, layout = _panel()
+        layout.addWidget(_label("Dot conversation", "heading"))
+        layout.addWidget(
+            _label(
+                "Separate from Overview chat. The last 100 completed exchanges stay on this device. "
+                "Recent exchanges are sent to your configured AI provider for context. "
+                "This tab does not run tools or background tasks.",
+                "subtle",
+            )
+        )
+        self.dot_transcript = QPlainTextEdit()
+        self.dot_transcript.setReadOnly(True)
+        self.dot_transcript.setMinimumHeight(260)
+        self.dot_transcript.setPlaceholderText("Start a conversation with Max.")
+        layout.addWidget(self.dot_transcript, 1)
+        self.dot_input = QPlainTextEdit()
+        self.dot_input.setFixedHeight(62)
+        self.dot_input.setTabChangesFocus(True)
+        self.dot_input.setPlaceholderText("Message your Dot")
+        layout.addWidget(self.dot_input)
+        self.dot_status = _label("Ready", "subtle")
+        self.dot_status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.dot_status)
+        buttons = QHBoxLayout()
+        self.dot_send_button = _button("Send", "primary")
+        self.dot_send_button.clicked.connect(self._send_dot)
+        buttons.addWidget(self.dot_send_button)
+        self.dot_clear_button = _button("Clear Dot history")
+        self.dot_clear_button.clicked.connect(self._clear_dot)
+        buttons.addWidget(self.dot_clear_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        QShortcut(QKeySequence("Ctrl+Return"), self.dot_input, activated=self._send_dot)
+        return page
+
+    def _show_dot_transcript(self, turns: Any) -> None:
+        self.dot_transcript.setPlainText(
+            "\n\n".join(f"You: {user}\nMax: {reply}" for user, reply in turns)
+        )
+        scroll = self.dot_transcript.verticalScrollBar()
+        scroll.setValue(scroll.maximum())
+
+    def _set_dot_busy(self, busy: bool) -> None:
+        self._dot_busy = busy
+        self.dot_input.setReadOnly(busy)
+        self.dot_send_button.setEnabled(not busy)
+        self.dot_clear_button.setEnabled(not busy)
+
+    def _load_dot(self) -> None:
+        if not self._dot_busy:
+            self._set_dot_busy(True)
+            self.dot_status.setText("Loading saved conversation…")
+            self._run("dot_load", self._dot.transcript)
+
+    def _send_dot(self) -> None:
+        message = self.dot_input.toPlainText().strip()
+        if not message or self._dot_busy or self._closing:
+            return
+        self._set_dot_busy(True)
+        self.dot_status.setText("Waiting for Max…")
+        self._run("dot_send", lambda: (self._dot.send(message), self._dot.transcript()))
+
+    def _clear_dot(self) -> None:
+        if self._dot_busy or self._closing:
+            return
+        answer = QMessageBox.question(
+            self, "Clear Dot history?", "Remove this Dot conversation from Max on this device?"
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._set_dot_busy(True)
+            self._run("dot_clear", self._dot.clear)
 
     def _default_notice_text(self) -> str:
         status = self._provider_status()
@@ -1155,7 +1239,10 @@ class MaxWindow(QMainWindow):
             self._history_index > 0, self._history_index < len(self._history) - 1
         )
         self.stack.setCurrentIndex(index)
-        self.crumb.setText("MAX  /  " + ("Overview", "Tasks", "Trust", "System")[index])
+        self.crumb.setText("MAX  /  " + ("Overview", "Tasks", "Trust", "System", "Dot")[index])
+        self.command_footer.setVisible(index != 4)
+        if index == 4:
+            self._load_dot()
         for n, button in enumerate(self.nav):
             button.setProperty("active", "true" if n == index else "false")
             button.style().unpolish(button)
@@ -1554,6 +1641,25 @@ class MaxWindow(QMainWindow):
                 self.events_list.addItem(f"{kind}    •    Revision {revision}")
             if not value:
                 self.events_list.addItem("No recorded events.")
+        elif action in {"dot_load", "dot_send", "dot_clear"}:
+            self._set_dot_busy(False)
+            if action == "dot_load":
+                self._show_dot_transcript(value)
+                self.dot_status.setText("Ready")
+            elif action == "dot_clear":
+                self.dot_transcript.clear()
+                self.dot_status.setText("Dot history cleared on this device.")
+            else:
+                reply, turns = value
+                self._show_dot_transcript(turns)
+                if reply.saved:
+                    self.dot_input.clear()
+                    self.dot_status.setText("Saved on this device.")
+                elif reply.result.ok:
+                    self.dot_status.setText("History changed in another window. Reply not saved.")
+                    self.dot_transcript.appendPlainText(f"Max (not saved): {reply.result.reply}")
+                else:
+                    self.dot_status.setText(reply.result.reply)
         elif action == "chat":
             self._in_flight_chats = max(0, self._in_flight_chats - 1)
             self._handle_chat_result(value)
@@ -1607,6 +1713,10 @@ class MaxWindow(QMainWindow):
                 f"MCP action failed ({code}). Check endpoint, credentials and reviewed schema."
             )
             self._refresh_mcp_list()
+        if action.startswith("dot_"):
+            self._set_dot_busy(False)
+            self.dot_status.setText("The Dot conversation couldn’t be accessed. Try again.")
+            return
         self.notice.setText(message)
         if action == "snapshot":
             self.online.setText("●  CORE NOT READY")
@@ -1729,7 +1839,7 @@ def launch(*, smoke_test: bool = False) -> int:
     window.show()
     if smoke_test:
         app.processEvents()
-        healthy = window.isVisible() and window.stack.count() == 4
+        healthy = window.isVisible() and window.stack.count() == 5
         window.close()
         return 0 if healthy else 1
     return app.exec()
