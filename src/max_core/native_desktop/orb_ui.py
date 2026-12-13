@@ -458,6 +458,8 @@ class OrbWindow(QWidget):
         self.core = core
         # Local connection service (GitHub + MCP apps) shared with the chat session.
         self.companion = companion
+        if companion is not None:
+            companion.session_provider = self.ensure_session
         self._session_factory = session_factory
         self._session: Any = None
         self._session_lock = threading.Lock()
@@ -728,6 +730,8 @@ class OrbWindow(QWidget):
         tray.setToolTip("MAX")
         menu = QMenu(self)
         menu.addAction("Show MAX", self.show_from_tray)
+        if self.companion is not None:
+            menu.addAction("Routines & briefings", self._open_routines)
         if self.companion is not None:
             menu.addAction("Connect apps…", lambda: self._open_connections(None))
         if autostart.supported():
@@ -1272,6 +1276,13 @@ class OrbWindow(QWidget):
         else:
             self.showFullScreen()
 
+    def _open_routines(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        if self.companion is not None:
+            QDesktopServices.openUrl(QUrl(self.companion.connect_url() + "&panel=routines"))
+
     def _open_connections(self, prompt: str | None) -> bool:
         """'connect GitHub' (or the menu) opens MAX's local connect page in the browser.
 
@@ -1305,6 +1316,7 @@ class OrbWindow(QWidget):
             "QMenu::item:selected { background: #0f3a48; }"
         )
         dash = menu.addAction("Open dashboard")
+        routines = menu.addAction("Routines & briefings") if self.companion is not None else None
         apps = menu.addAction("Connect apps…") if self.companion is not None else None
         reset = menu.addAction("New conversation")
         menu.addSeparator()
@@ -1313,6 +1325,8 @@ class OrbWindow(QWidget):
         chosen = menu.exec(event.globalPos())
         if chosen is dash:
             self.open_dashboard.emit()
+        elif routines is not None and chosen is routines:
+            self._open_routines()
         elif apps is not None and chosen is apps:
             self._open_connections(None)
         elif chosen is reset and self._session is not None and not self._busy:

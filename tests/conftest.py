@@ -47,4 +47,6 @@ def _isolated_home(
     """Keep web session/passkey files (and any default data dir) out of the real home."""
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home))
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)

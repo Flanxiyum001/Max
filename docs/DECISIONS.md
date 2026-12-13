@@ -1,5 +1,14 @@
 # MAX Architecture Decision Register
 
+## Owner-requested proactive companion (2026-12-13)
+
+The owner requested Dots-like morning briefs and ongoing personal assistance.
+This explicitly authorizes implementation beyond the historical Phase 0 boundary.
+Reuse the existing model gateway, local companion, calendar, memory and web auth.
+Use a separate additive SQLite routine inbox; background summaries have no tools.
+Do not describe this as full Dots parity or a verified hosted deployment. See
+[scope and operational limits](PROACTIVE_COMPANION.md). Deliver as an owner-review PR.
+
 This log distinguishes owner-confirmed product requirements from technical proposals.
 
 ## Confirmed product decisions
