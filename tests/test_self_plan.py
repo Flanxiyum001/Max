@@ -11,6 +11,7 @@ import pytest
 
 from max_core.self_plan import (
     ISSUE_CHARS,
+    MAX_RESPONSE_BYTES,
     RepoReader,
     SelfPlanError,
     gather,
@@ -37,14 +38,20 @@ def fake_github(calls: list[httpx.Request], issues: dict[int, dict[str, Any]] | 
         path = request.url.path
         base = "/repos/Flanxiyum001/Max"
         if path == base:
-            return httpx.Response(200, json={"default_branch": "max"})
+            return httpx.Response(
+                200,
+                json={"full_name": "Flanxiyum001/Max", "id": 1446582820, "default_branch": "max"},
+            )
         if path == base + "/commits/max":
             return httpx.Response(200, json={"sha": SHA})
         if path == base + "/contents/ARCHITECTURE.md":
             body = base64.b64encode(b"# Architecture\nCore, Gateway, Trust.").decode()
-            return httpx.Response(200, json={"content": body})
+            return httpx.Response(200, json={"content": body, "encoding": "base64"})
         if path == base + "/contents/docs":
-            return httpx.Response(200, json=[{"name": "ROADMAP.md"}, {"name": "M30.md"}])
+            return httpx.Response(
+                200,
+                json=[{"name": "ROADMAP.md", "type": "file"}, {"name": "M30.md", "type": "file"}],
+            )
         if path == base + "/issues":
             return httpx.Response(200, json=list(issues.values()))
         if path.startswith(base + "/issues/"):
@@ -112,6 +119,11 @@ def test_bad_issue_selection_is_refused(numbers: list[int], code: str) -> None:
         "/repos/someone/else",
         "/repos/Flanxiyum001/Max/../../repos/evil/x",
         "/repos/Flanxiyum001/Max//x",
+        "/repos/Flanxiyum001/Max/%2e%2e/%2e%2e/evil",
+        "/repos/Flanxiyum001/Max/contents/.env?ref=" + SHA,
+        "/repos/Flanxiyum001/Max/contents/ARCHITECTURE.md?ref=max",
+        "/repos/Flanxiyum001/Max/../../user",
+        "/repos/Flanxiyum001/Max/commits/other",
         "/user/repos",
         "https://evil.test/repos/Flanxiyum001/Max",
     ],
@@ -143,7 +155,6 @@ def test_denied_access_and_model_failure_are_reported() -> None:
 
 def test_web_endpoint_requires_login() -> None:
     from fastapi.testclient import TestClient
-
     from max_core.web.app import create_app
 
     client = TestClient(
@@ -156,3 +167,91 @@ def test_web_endpoint_requires_login() -> None:
     client.post("/api/login", json={"passcode": "correct horse battery"})
     assert client.post("/api/self-plan", json={"issues": [1, 2, 3, 4]}).status_code == 422
     assert client.post("/api/self-plan", json={}).json()["detail"] == "model_not_configured"
+
+
+@pytest.mark.parametrize("numbers", [[0], [-1], [True], [10_000_000_000]])
+def test_invalid_issue_numbers_never_read_repository(numbers: list[int]) -> None:
+    calls: list[httpx.Request] = []
+    with pytest.raises(SelfPlanError, match="invalid_issue_number"):
+        gather(reader(calls), numbers)
+    assert calls == []
+
+
+def test_changed_repository_identity_denied_before_reading_files() -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200, json={"full_name": "Flanxiyum001/Max", "id": 7, "default_branch": "max"}
+        )
+
+    with pytest.raises(SelfPlanError, match="repository_identity_changed"):
+        gather(RepoReader(lambda: None, httpx.MockTransport(handler)))
+    assert len(calls) == 1
+
+
+def test_mismatched_issue_is_not_used_as_evidence() -> None:
+    issues = {5: {"number": 6, "title": "wrong issue", "body": "", "state": "open"}}
+    with pytest.raises(SelfPlanError, match="malformed_github_response"):
+        gather(reader([], issues=issues), [5])
+
+
+class ChunkStream(httpx.SyncByteStream):
+    def __init__(self) -> None:
+        self.count = 0
+        self.closed = False
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        while self.count < 100:
+            self.count += 1
+            yield b"x" * 100_000
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_oversized_stream_is_closed_before_all_bytes_are_read() -> None:
+    source = ChunkStream()
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=source))
+    with pytest.raises(SelfPlanError, match="response_too_large"):
+        RepoReader(lambda: None, transport).get("/repos/Flanxiyum001/Max")
+    assert source.count == MAX_RESPONSE_BYTES // 100_000 + 1
+    assert source.closed
+
+
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [
+        (httpx.Response(302, headers={"location": "https://evil.test/"}), "github_unavailable"),
+        (
+            httpx.Response(200, headers={"content-encoding": "gzip"}, stream=ChunkStream()),
+            "unsupported_response_encoding",
+        ),
+        (httpx.Response(200, content=b"not JSON"), "malformed_github_response"),
+    ],
+)
+def test_response_failures_are_sanitized(response: httpx.Response, code: str) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return response
+
+    with pytest.raises(SelfPlanError, match=code):
+        RepoReader(lambda: "synthetic-token", httpx.MockTransport(handler)).get(
+            "/repos/Flanxiyum001/Max"
+        )
+    assert len(calls) == 1
+
+
+def test_max_size_bundle_fits_gateway_message_envelope() -> None:
+    from max_core.self_plan import ARCH_CHARS, MAX_DOC_CHARS, Bundle
+
+    bundle = Bundle(
+        SHA,
+        "a" * ARCH_CHARS,
+        ["x" * 100] * (MAX_DOC_CHARS // 102),
+        [{"number": i, "title": "t" * 200, "body": "b" * ISSUE_CHARS} for i in range(1, 4)],
+    )
+    assert len(plan_messages(bundle)[1][1]) < 32_000
