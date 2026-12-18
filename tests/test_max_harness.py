@@ -221,7 +221,8 @@ def test_harness_delegates_to_scoped_subagent_without_privilege_escalation() -> 
     assert child_report.answer == "Time is 19:50."
     assert parent_report.subagent_runs == 1
     assert any(
-        s.tool_name == "vault.unlock" and s.error_code == "unknown_tool" for s in child_report.steps
+        s.tool_name == "<unrecognized>" and s.error_code == "unknown_tool"
+        for s in child_report.steps
     )
     assert any(s.tool_name == "clock.now" and s.status == "executed" for s in child_report.steps)
 
