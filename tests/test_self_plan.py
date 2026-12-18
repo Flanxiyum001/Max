@@ -155,6 +155,7 @@ def test_denied_access_and_model_failure_are_reported() -> None:
 
 def test_web_endpoint_requires_login() -> None:
     from fastapi.testclient import TestClient
+
     from max_core.web.app import create_app
 
     client = TestClient(
