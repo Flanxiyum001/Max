@@ -467,7 +467,7 @@ class MaxHarness:
     ) -> str:
         tool = self._registry.get(name)
         if tool is None:
-            self._record_step(report, ToolStep(name[:100], "failed", "unknown_tool"))
+            self._record_step(report, ToolStep("<unrecognized>", "failed", "unknown_tool"))
             self._emit(report, HarnessPhase.OBSERVE, "tool.failed", detail_code="unknown_tool")
             return json.dumps({"error": "unknown_tool"})
 

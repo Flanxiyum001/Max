@@ -112,3 +112,41 @@ def test_web_endpoint_requires_login() -> None:
         "next": 0,
         "enabled": False,
     }
+
+
+def test_unknown_tool_and_arbitrary_error_are_not_persisted(tmp_path: Path) -> None:
+    timeline = ToolTimeline(tmp_path)
+    rec = timeline.recorder(None)
+    rec(Step("sk_secret_like_token", "failed", "unknown_tool"))
+    rec(Step("notes.add", "failed", "secret_code_from_provider"))
+    raw = (tmp_path / tt.FILE).read_text()
+    assert "sk_secret_like_token" not in raw and "secret_code_from_provider" not in raw
+    first, second = timeline.events()["events"]
+    assert first["tool"] == "<unrecognized>"
+    assert second["error"] == "other"
+
+
+def test_two_instances_in_one_process_keep_unique_cursors(tmp_path: Path) -> None:
+    first, second = ToolTimeline(tmp_path), ToolTimeline(tmp_path)
+    first.recorder(None)(Step("notes.add", "proposed"))
+    second.recorder(None)(Step("notes.add", "denied", "owner_denied"))
+    first.recorder(None)(Step("notes.add", "proposed"))
+    assert [event["seq"] for event in second.events()["events"]] == [1, 2, 3]
+
+
+def test_torn_tail_and_unexpected_fields_cannot_break_pagination(tmp_path: Path) -> None:
+    timeline = ToolTimeline(tmp_path)
+    timeline.recorder(None)(Step("notes.add", "proposed"))
+    path = tmp_path / tt.FILE
+    original = json.loads(path.read_text())
+    bad = {**original, "seq": "not-a-number"}
+    untrusted = {**original, "seq": 2, "arguments": {"secret": "do-not-export"}}
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(bad) + "\n" + json.dumps(untrusted) + "\n")
+        file.write('{"seq":3,')
+    restarted = ToolTimeline(tmp_path)
+    restarted.recorder(None)(Step("notes.add", "executed"))
+    result = restarted.events()
+    assert [item["seq"] for item in result["events"]] == [1, 2, 3]
+    assert result["next"] == 3
+    assert "do-not-export" not in json.dumps(result)
