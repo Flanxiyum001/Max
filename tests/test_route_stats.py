@@ -101,6 +101,10 @@ def test_session_records_metadata_but_never_text(tmp_path: Path, monkeypatch) ->
     (route,) = summary["routes"]
     assert route["calls"] == 1 and route["outcomes"] == {"answered": 1}
     assert route["p50_seconds"] is not None and route["local"] is False
+    attempts = route["provider_attempts"]
+    assert attempts["count"] >= 1
+    assert attempts["reported_input_tokens"] >= 1
+    assert attempts["reported_output_tokens"] >= 1
     dumped = json.dumps(summary)
     assert "PRIVATE" not in dumped and "PIN" not in dumped
 

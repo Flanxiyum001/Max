@@ -33,6 +33,7 @@ from max_core.calendar_feed import CalendarFeed, calendar_tools
 from max_core.chat import request_factory
 from max_core.evolution import OutcomeLedger, evolution_tools, step_recorder
 from max_core.gateway import ChatMessage, Gateway, GatewayError, HTTPAdapter, InferenceDestination
+from max_core.gateway.contracts import ModelSpec
 from max_core.gateway_trial import TrialSettings
 from max_core.harness import (
     ASSISTANT_WORKFLOW_PROMPT,
@@ -724,7 +725,7 @@ class AssistantSession:
         """Plain model reply, no tools and no chat history (used on voice calls)."""
         chat = tuple(ChatMessage(role, text) for role, text in messages)  # type: ignore[arg-type]
         spec = self.settings.spec
-        gateway = Gateway((spec,), HTTPAdapter(self._client))
+        gateway = self._observed_gateway(spec, "direct")
         future = asyncio.run_coroutine_threadsafe(gateway.complete(self._make(chat)), self._loop)
         return future.result(timeout=60).content
 
@@ -852,7 +853,8 @@ class AssistantSession:
         from max_core.route_stats import RouteKey, Timer, outcome_class
 
         spec = (settings or self.settings).spec
-        key = RouteKey(spec.provider_id, model, kind, spec.is_local)
+        key = RouteKey.from_spec(dataclasses.replace(spec, model_id=model), kind)
+        generation = stats.generation()
         timer = Timer()
         outcome = "error:exception"
         try:
@@ -863,11 +865,20 @@ class AssistantSession:
             outcome = outcome_class(result.stopped_reason, result.error_code)
             return result
         finally:
-            stats.record(key, outcome, timer.seconds)
+            stats.record(key, outcome, timer.seconds, generation=generation)
 
     def route_stats_summary(self) -> dict[str, Any] | None:
         """Owner-facing route statistics, or None when MAX_ROUTE_STATS is off."""
         return None if self.route_stats is None else self.route_stats.summary()
+
+    def _observed_gateway(self, spec: ModelSpec, kind: str) -> Gateway:
+        adapter = HTTPAdapter(self._client)
+        stats = getattr(self, "route_stats", None)
+        if stats is None:
+            return Gateway((spec,), adapter)
+        from max_core.route_stats import ObservedGateway
+
+        return ObservedGateway(spec, adapter, stats, kind)
 
     def _run_model(
         self,
@@ -880,7 +891,7 @@ class AssistantSession:
         kind: str = "chat",
     ) -> LoopResult:
         spec = dataclasses.replace((settings or self.settings).spec, model_id=model)
-        gateway = Gateway((spec,), HTTPAdapter(self._client))
+        gateway = self._observed_gateway(spec, kind)
         timeline = getattr(self, "tool_timeline", None)
         if timeline is not None:
             on_step = timeline.recorder(on_step)
