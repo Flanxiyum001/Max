@@ -418,6 +418,10 @@ def create_app(
                     log.warning("model not configured: %s", str(exc)[:80] or type(exc).__name__)
             return state["session"]
 
+    from max_core.web.routines_api import install as install_routines
+
+    install_routines(app, auth_dir, env, require, session)
+
     @app.middleware("http")
     async def headers(request: Request, call_next: Any) -> Response:
         response: Response = await call_next(request)
@@ -447,6 +451,8 @@ def create_app(
     @app.get("/static/{name}")
     def static(name: str) -> FileResponse:
         types = {
+            "routines.js": "text/javascript",
+            "routines.css": "text/css",
             "orb.js": None,
             "orb.css": None,
             "icon.svg": "image/svg+xml",
@@ -486,13 +492,15 @@ def create_app(
     login_link = {"token": env.get("MAX_WEB_LOGIN_TOKEN", "")}
 
     @app.get("/api/login/link")
-    def login_by_link(request: Request, token: str = "") -> RedirectResponse:
+    def login_by_link(request: Request, token: str = "", panel: str = "") -> RedirectResponse:
         # Desktop companion only (127.0.0.1): the Qt app generates a random token per
         # run and opens this link; nothing else knows it. Unset on Render.
         expected = login_link["token"]
         if len(expected) < 32 or not hmac.compare_digest(token.encode(), expected.encode()):
             return RedirectResponse("/", status_code=303)
-        response = RedirectResponse("/?apps=open", status_code=303)
+        response = RedirectResponse(
+            "/routines" if panel == "routines" else "/?apps=open", status_code=303
+        )
         response.set_cookie(
             COOKIE,
             make_token(request),

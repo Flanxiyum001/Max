@@ -80,6 +80,7 @@ class DesktopCompanion:
         github = WebGitHubConnector(self.env, vault=vault)
         self.hub = WebMCPHub(self.env, github_connector=github, vault=vault)
         self._server: Any = None
+        self.session_provider: Any = lambda: None
         self._thread: threading.Thread | None = None
 
     def start(self) -> bool:
@@ -93,7 +94,9 @@ class DesktopCompanion:
 
         from max_core.web.app import create_app
 
-        app = create_app(self.env, session_factory=lambda: None, mcp_hub=self.hub)
+        app = create_app(
+            self.env, session_factory=lambda: self.session_provider(), mcp_hub=self.hub
+        )
         config = uvicorn.Config(
             app, host="127.0.0.1", port=self.port, log_level="warning", access_log=False
         )

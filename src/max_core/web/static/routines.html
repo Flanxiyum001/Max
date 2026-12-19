@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MAX · Routines</title><link rel="stylesheet" href="/static/routines.css"></head>
+<body><main>
+<header><a href="/">← MAX</a><span>YOUR PERSONAL ASSISTANT</span></header>
+<h1>A little ahead of your day.</h1>
+<p class="intro">Briefings, check-ins and the goals you want to keep moving.</p>
+<p id="status" role="status" aria-live="polite">Loading…</p>
+<section id="login" hidden><h2>Sign in to MAX</h2><p>Use your MAX passcode, or open this page from the Windows tray menu.</p>
+<form id="login-form"><input id="passcode" type="password" autocomplete="current-password" aria-label="Passcode" required><button>Sign in</button></form></section>
+<div id="content" hidden>
+<section><h2>Your rhythm</h2><form id="settings">
+<label><input id="paused" type="checkbox"> Pause all routines</label>
+<label>Timezone <input id="timezone" required placeholder="Asia/Kolkata"></label>
+<label>Quiet from <input id="quiet-start" type="time" required></label>
+<label>Until <input id="quiet-end" type="time" required></label><button>Save preferences</button></form>
+<p class="muted">Runs while MAX's server or Windows companion is running, even with this page closed. No activity while your computer is off unless MAX is hosted. Results stay here for 30 days.</p></section>
+<section><h2>Routines</h2><div id="routine-list" class="grid"></div>
+<details><summary>Add a follow-up</summary><form id="new-routine">
+<label>Title <input name="title" maxlength="120" required></label>
+<label>What should MAX follow up on? <textarea name="instruction" maxlength="2000" required></textarea></label>
+<label>Time <input name="time" type="time" value="09:00" required></label>
+<button>Add daily follow-up</button></form></details></section>
+<section><h2>Goals worth returning to</h2><p class="muted">Record progress yourself. MAX uses it in briefings and never marks a goal complete on your behalf.</p>
+<div id="goal-list" class="grid"></div><form id="new-goal"><label>New goal <input name="title" maxlength="200" required></label><button>Add goal</button></form></section>
+<section><h2>Your updates</h2><button id="refresh">Refresh</button><div id="updates"></div></section>
+</div></main><script src="/static/routines.js"></script></body></html>
