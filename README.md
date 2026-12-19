@@ -90,6 +90,7 @@ If no API key is configured, MAX still launches cleanly and shows an actionable 
   - **Trust**: Interactive **Trust Inbox** listing pending `ApprovalGrant` items persisted in the database, with explicit **Approve selected** and **Deny selected** buttons.
   - **System**: Live Core/storage readiness and honest capability inventory.
   - **Dot**: A separate desktop text conversation that reopens across restarts. Keeps the last 100 completed exchanges in a local `dot_chat.sqlite3` file beside the default desktop data files; the configured AI provider receives recent turns for context. Clear Dot history from the tab without clearing Overview chat. No tool execution, scheduled work, or ChatGPT sync. **Start Call** runs a hands-free, turn-based conversation with local speech recognition and configured desktop voice output; **Hang Up** stops capture and playback.
+  - **Windows App Guide**: From Dot, inspect a chosen app’s native controls, ask your local model for guidance, or confirm one button action. [Setup and limits](docs/WINDOWS_APP_GUIDE.md).
 - **Command & chat bar**: Supports `/help`, `/status`, `/tasks`, `/trust`, `/tools`, `/voice`, and `/task <objective>`, and sends all other input to live assistant chat off the UI thread (`QThreadPool`).
 - **Quiet mode**: Stops orb animation in-window and revokes active microphone capture; it does not modify OS-level notification settings.
 
