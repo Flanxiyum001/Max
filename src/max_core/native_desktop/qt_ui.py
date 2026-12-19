@@ -729,7 +729,7 @@ class MaxWindow(QMainWindow):
                 "Separate from Overview chat. The last 100 completed exchanges stay on this device. "
                 "Recent exchanges are sent to your configured AI provider for context. "
                 "Calls use local speech recognition. Use headphones for voice interruptions. "
-                "This tab does not run tools or background tasks.",
+                "Dot chat and calls do not run tools or background tasks.",
                 "subtle",
             )
         )
@@ -760,6 +760,10 @@ class MaxWindow(QMainWindow):
         self.dot_clear_button = _button("Clear Dot history")
         self.dot_clear_button.clicked.connect(self._clear_dot)
         buttons.addWidget(self.dot_clear_button)
+        if sys.platform == "win32":
+            app_guide = _button("Windows App Guide", "secondary")
+            app_guide.clicked.connect(self._open_app_guide)
+            buttons.addWidget(app_guide)
         buttons.addStretch(1)
         layout.addLayout(buttons)
         self.dot_headset = QCheckBox("I’m using headphones: enable voice interruptions")
@@ -769,6 +773,13 @@ class MaxWindow(QMainWindow):
         layout.addWidget(self.dot_headset)
         QShortcut(QKeySequence("Ctrl+Return"), self.dot_input, activated=self._send_dot)
         return page
+
+    def _open_app_guide(self) -> None:
+        from max_core.native_desktop.app_guide_ui import AppGuideDialog
+
+        dialog = AppGuideDialog(self, self.core.ask_local)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _show_dot_transcript(self, turns: Any) -> None:
         self.dot_transcript.setPlainText(
