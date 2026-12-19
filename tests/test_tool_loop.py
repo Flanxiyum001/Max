@@ -117,6 +117,7 @@ def test_unknown_malformed_and_bad_arguments() -> None:
     result = run(ToolLoop(gw, builtin_registry()))
     codes = [s.error_code for s in result.steps]
     assert codes == ["unknown_tool", "malformed_tool_call", "unknown_argument"]
+    assert result.steps[0].tool_name == "<unrecognized>"
 
 
 def test_step_limit_stops_loop() -> None:

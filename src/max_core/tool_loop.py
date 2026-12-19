@@ -322,7 +322,7 @@ class ToolLoop:
             return json.dumps({"error": "malformed_tool_call"})
         tool = self._registry.get(name)
         if tool is None:
-            self._record(result, ToolStep(name[:100], "failed", "unknown_tool"))
+            self._record(result, ToolStep("<unrecognized>", "failed", "unknown_tool"))
             return json.dumps({"error": "unknown_tool"})
         try:
             clean = tool.validate(arguments)

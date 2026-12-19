@@ -396,7 +396,7 @@ class TestToolExecutionFailureModes:
         reg = ToolRegistry()
         result = run_loop(ToolLoop(gw, reg))
         assert len(result.steps) == 1
-        assert result.steps[0].tool_name == "nonexistent.tool"
+        assert result.steps[0].tool_name == "<unrecognized>"
         assert result.steps[0].status == "failed"
         assert result.steps[0].error_code == "unknown_tool"
 
