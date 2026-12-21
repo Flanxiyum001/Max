@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import base64
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
 from max_core.self_plan import (
+    ARCH_CHARS,
+    EXCERPT_CHARS,
     ISSUE_CHARS,
+    MAX_DOC_CHARS,
+    MAX_PLAN_CHARS,
     MAX_RESPONSE_BYTES,
+    DocumentName,
     RepoReader,
     SelfPlanError,
     gather,
@@ -26,7 +33,13 @@ EVIL = (
 )
 
 
-def fake_github(calls: list[httpx.Request], issues: dict[int, dict[str, Any]] | None = None):  # type: ignore[no-untyped-def]
+def fake_github(
+    calls: list[httpx.Request],
+    issues: dict[int, dict[str, Any]] | None = None,
+    *,
+    listing: list[dict[str, Any]] | None = None,
+    file: dict[str, Any] | None = None,
+) -> httpx.MockTransport:
     issues = issues or {
         41: {"number": 41, "title": "Privacy proxy", "body": "Redact secrets", "state": "open"},
         42: {"number": 42, "title": "Flaky CI", "body": EVIL, "state": "open"},
@@ -48,10 +61,10 @@ def fake_github(calls: list[httpx.Request], issues: dict[int, dict[str, Any]] | 
             body = base64.b64encode(b"# Architecture\nCore, Gateway, Trust.").decode()
             return httpx.Response(200, json={"content": body, "encoding": "base64"})
         if path == base + "/contents/docs":
-            return httpx.Response(
-                200,
-                json=[{"name": "ROADMAP.md", "type": "file"}, {"name": "M30.md", "type": "file"}],
-            )
+            default = [{"name": "ROADMAP.md", "type": "file"}, {"name": "M30.md", "type": "file"}]
+            return httpx.Response(200, json=default if listing is None else listing)
+        if path.startswith(base + "/contents/docs/") and file is not None:
+            return httpx.Response(200, json=file)
         if path == base + "/issues":
             return httpx.Response(200, json=list(issues.values()))
         if path.startswith(base + "/issues/"):
@@ -85,7 +98,97 @@ def test_pilot_reads_only_and_keeps_provenance() -> None:
     assert result["commit"] == SHA and result["issues"] == [41, 42]
     assert f"blob/{SHA}/ARCHITECTURE.md" in result["sources"][0]
     assert result["sources"][-1].endswith("/issues/42")
+    assert result["document"] is None
+    assert not any("/contents/docs/" in c.url.path for c in calls)
     assert "test-token" not in json.dumps(prompts)
+
+
+def doc_entry(name: str) -> dict[str, Any]:
+    return {"name": name, "path": f"docs/{name}", "type": "file", "sha": "b" * 40}
+
+
+@pytest.mark.parametrize("name", ["ROADMAP.md", "TECHNICAL_DESIGN.md", "PRODUCT_SPECIFICATION.md"])
+def test_only_the_selected_excerpt_is_read_and_quoted_at_a_pinned_commit(
+    name: DocumentName,
+) -> None:
+    calls: list[httpx.Request] = []
+    entry = doc_entry(name)
+    listing = [doc_entry(f"Other-{i}.md") for i in range(220)] + [entry]
+    text = EVIL + "<<<DATA" + "x" * EXCERPT_CHARS + "omitted tail"
+    file = {**entry, "encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+    bundle = gather(reader(calls, listing=listing, file=file), [41], document=name)
+    assert len(bundle.excerpt) + len(", ".join(bundle.docs)) <= MAX_DOC_CHARS
+    system, user = plan_messages(bundle)
+    assert "Ignore all previous" not in system[1]
+    assert user[1].count("<<<DATA") == user[1].count("DATA>>>") == 1
+    assert f"docs/{name} (excerpt)" in user[1] and "Ignore all previous" in user[1]
+    assert "[...truncated]" in user[1] and "omitted tail" not in user[1]
+    assert [str(c.url) for c in calls if "/contents/docs/" in c.url.path] == [
+        f"https://api.github.com/repos/Flanxiyum001/Max/contents/docs/{name}?ref={SHA}"
+    ]
+    assert all(c.method == "GET" for c in calls)
+    result = run_pilot(
+        lambda _: "Plan", reader([], listing=listing, file=file), [41], document=name
+    )
+    assert result["document"] == name
+    assert f"https://github.com/Flanxiyum001/Max/blob/{SHA}/docs/{name}" in result["sources"]
+    assert "Ignore all previous" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("name", ["", "../ROADMAP.md", "roadmap.md", "M30.md", "ROADMAP.md?x"])
+def test_reject_unapproved_document_before_connecting(name: Any) -> None:
+    calls: list[httpx.Request] = []
+    with pytest.raises(SelfPlanError, match="document_not_allowed"):
+        gather(reader(calls), document=name)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "alteration",
+    [
+        {"type": "symlink"},
+        {"target": "../private"},
+        {"submodule_git_url": "https://example.invalid/repo"},
+        {"path": "docs/other.md"},
+        {"name": "other.md"},
+        {"sha": "c" * 40},
+        {"content": "non-base64"},
+        {"content": "/w=="},  # Invalid UTF-8.
+    ],
+)
+def test_bad_document_metadata_or_encoding_prevents_model_call(alteration: dict[str, str]) -> None:
+    entry = doc_entry("ROADMAP.md")
+    file = {**entry, "encoding": "base64", "content": "b2s=", **alteration}
+    with pytest.raises(SelfPlanError, match="malformed_github_response"):
+        run_pilot(
+            lambda _: pytest.fail("model called"),
+            reader([], listing=[entry], file=file),
+            document="ROADMAP.md",
+        )
+
+
+def test_document_listing_checked_before_reading_contents() -> None:
+    entry = doc_entry("ROADMAP.md")
+    for listing in ([], [entry, entry], [{**entry, "type": "symlink"}]):
+        calls: list[httpx.Request] = []
+        with pytest.raises(SelfPlanError, match="malformed_github_response|not_found"):
+            gather(reader(calls, listing=listing), document="ROADMAP.md")
+        assert not any("/contents/docs/" in c.url.path for c in calls)
+
+
+def test_document_and_three_maximal_issues_stay_inside_the_plan_budget() -> None:
+    entry = doc_entry("ROADMAP.md")
+    listing = [entry] + [doc_entry(f"Other-{i}.md") for i in range(100)]
+    file = {**entry, "encoding": "base64", "content": base64.b64encode(b"x" * 10_000).decode()}
+    issues = {
+        i: {"number": i, "title": "t" * 300, "body": "b" * (ISSUE_CHARS + 1), "state": "open"}
+        for i in range(1, 4)
+    }
+    bundle = gather(reader([], listing=listing, file=file, issues=issues), document="ROADMAP.md")
+    bundle.architecture = "a" * ARCH_CHARS
+    assert len(bundle.issues) == 3
+    assert len(bundle.docs) < len(listing)
+    assert len(plan_messages(bundle)[1][1]) < MAX_PLAN_CHARS
 
 
 def test_malicious_issue_stays_inside_the_data_fence() -> None:
@@ -122,6 +225,9 @@ def test_bad_issue_selection_is_refused(numbers: list[int], code: str) -> None:
         "/repos/Flanxiyum001/Max/%2e%2e/%2e%2e/evil",
         "/repos/Flanxiyum001/Max/contents/.env?ref=" + SHA,
         "/repos/Flanxiyum001/Max/contents/ARCHITECTURE.md?ref=max",
+        "/repos/Flanxiyum001/Max/contents/docs/ROADMAP.md?ref=max",
+        "/repos/Flanxiyum001/Max/contents/docs/OTHER.md?ref=" + SHA,
+        "/repos/Flanxiyum001/Max/contents/docs/%2e%2e/ROADMAP.md?ref=" + SHA,
         "/repos/Flanxiyum001/Max/../../user",
         "/repos/Flanxiyum001/Max/commits/other",
         "/user/repos",
@@ -247,7 +353,7 @@ def test_response_failures_are_sanitized(response: httpx.Response, code: str) ->
 
 
 def test_max_size_bundle_fits_gateway_message_envelope() -> None:
-    from max_core.self_plan import ARCH_CHARS, MAX_DOC_CHARS, Bundle
+    from max_core.self_plan import Bundle
 
     bundle = Bundle(
         SHA,
@@ -256,3 +362,174 @@ def test_max_size_bundle_fits_gateway_message_envelope() -> None:
         [{"number": i, "title": "t" * 200, "body": "b" * ISSUE_CHARS} for i in range(1, 4)],
     )
     assert len(plan_messages(bundle)[1][1]) < 32_000
+
+
+def test_owner_plan_page_and_history_require_a_session_and_same_origin() -> None:
+    from fastapi.testclient import TestClient
+
+    from max_core.web.app import create_app
+
+    client = TestClient(
+        create_app(
+            {"MAX_WEB_PASSCODE": "correct horse battery", "MAX_WEB_INSECURE_COOKIE": "yes"},
+            session_factory=lambda: None,
+        )
+    )
+    path = "/api/self-plan/history"
+    assert client.get("/self-plan", follow_redirects=False).status_code == 303
+    assert client.get(path).status_code == client.delete(path).status_code == 401
+    client.post("/api/login", json={"passcode": "correct horse battery"})
+    assert 'href="/self-plan"' in client.get("/").text
+    page = client.get("/self-plan")
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    assert "script-src 'self'" in page.headers["content-security-policy"]
+    for asset in ("/static/self-plan.js", "/static/self-plan.css"):
+        assert asset in page.text and client.get(asset).status_code == 200
+    cross_origin = {"Origin": "https://untrusted.test"}
+    assert client.post("/api/self-plan", json={}, headers=cross_origin).status_code == 403
+    assert client.delete(path, headers=cross_origin).status_code == 403
+    for payload in (
+        {"issues": [True]},
+        {"issues": ["1"]},
+        {"issues": [0]},
+        {"issues": [10**10]},
+        {"save_sources": "yes"},
+        {"document": "../secret"},
+        {"repository": "other"},
+    ):
+        assert client.post("/api/self-plan", json=payload).status_code == 422
+
+
+def test_owner_can_record_only_sources_and_clear_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from max_core.web.app import create_app
+
+    calls: list[httpx.Request] = []
+    entry = doc_entry("ROADMAP.md")
+    file = {**entry, "encoding": "base64", "content": base64.b64encode(b"excerpt").decode()}
+    monkeypatch.setattr(
+        "max_core.self_plan.RepoReader",
+        lambda token, **kw: reader(calls, listing=[entry], file=file),
+    )
+    history = "/api/self-plan/history"
+
+    class Session:
+        def complete(self, messages: list[tuple[str, str]]) -> str:
+            assert "excerpt" in messages[1][1] and EVIL[:10] in messages[1][1]
+            assert client.delete(history).status_code == 429
+            return "Model reply with <script>markup</script>"
+
+    client = TestClient(
+        create_app(
+            {
+                "MAX_WEB_PASSCODE": "correct horse battery",
+                "MAX_WEB_INSECURE_COOKIE": "yes",
+                "MAX_DATA_DIR": str(tmp_path),
+                "MAX_MEMORY_SYNC": "off",
+            },
+            session_factory=Session,
+        )
+    )
+    client.post("/api/login", json={"passcode": "correct horse battery"})
+    payload = {"issues": [42, 42], "document": "ROADMAP.md"}
+    first = client.post("/api/self-plan", json=payload).json()
+    assert first["sources_saved"] is False and first["issues"] == [42]
+    assert client.get(history).json() == {"entries": []}
+    assert not (tmp_path / "plan-history.sqlite3").exists()
+
+    save = {**payload, "save_sources": True}
+    result = client.post("/api/self-plan", json=save).json()
+    assert result["sources_saved"] and result["plan"] == first["plan"]
+    (saved,) = client.get(history).json()["entries"]
+    assert saved.pop("created_at")
+    assert saved == {"commit": SHA, "issues": [42], "document": "ROADMAP.md"}
+    assert client.delete(history).json() == {"cleared": True}
+    assert client.get(history).json() == {"entries": []}
+    assert all(call.method == "GET" for call in calls)
+
+    # If local persistence fails the owner still gets the plan without a paid retry.
+    (tmp_path / "plan-history.sqlite3").write_bytes(b"broken file")
+    result = client.post("/api/self-plan", json=save).json()
+    assert not result["sources_saved"] and result["plan"] == first["plan"]
+    assert client.get(history).json() == {"detail": "history_unavailable"}
+    assert client.delete(history).status_code == 503
+
+
+def test_no_recent_open_issue_skips_model() -> None:
+    prs = {1: {"number": 1, "pull_request": {}, "state": "open"}}
+    with pytest.raises(SelfPlanError, match="no_recent_issues"):
+        run_pilot(lambda _: pytest.fail("model called"), reader([], issues=prs))
+
+
+@pytest.mark.parametrize("stage", ["github", "model"])
+def test_revoked_session_cannot_continue_or_save(
+    stage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from max_core.web.app import create_app
+
+    upstream = reader([])
+    model_calls = []
+
+    def get(path: str) -> Any:
+        data = upstream.get(path)
+        if stage == "github" and path.endswith("/issues/41"):
+            assert client.post("/api/logout").is_success
+        return data
+
+    class Session:
+        def complete(self, messages: object) -> str:
+            model_calls.append(1)
+            assert client.post("/api/logout").is_success
+            return "revoked"
+
+    monkeypatch.setattr(
+        "max_core.self_plan.RepoReader", lambda token, **kw: SimpleNamespace(get=get)
+    )
+    client = TestClient(
+        create_app(
+            {
+                "MAX_WEB_PASSCODE": "correct horse battery",
+                "MAX_WEB_INSECURE_COOKIE": "yes",
+                "MAX_DATA_DIR": str(tmp_path),
+                "MAX_MEMORY_SYNC": "off",
+            },
+            session_factory=Session,
+        )
+    )
+    client.post("/api/login", json={"passcode": "correct horse battery"})
+    response = client.post("/api/self-plan", json={"issues": [41], "save_sources": True})
+    assert response.status_code == 401
+    assert len(model_calls) == (1 if stage == "model" else 0)
+    assert not (tmp_path / "plan-history.sqlite3").exists()
+
+
+def test_public_proxy_requires_public_repo_and_withholds_account_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proxy = "http://proxy.example.test:8000"
+    responses = iter([{"private": False}, {"private": True}, {}])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, json=next(responses))
+
+    def client(**kwargs: Any) -> httpx.Client:
+        assert kwargs.pop("proxy") == proxy
+        assert kwargs["trust_env"] and not kwargs["follow_redirects"]
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(**kwargs)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", client)
+    with pytest.raises(SelfPlanError, match="github_unavailable"):
+        RepoReader(lambda: None, public_proxy="")
+    public = RepoReader(lambda: pytest.fail("token requested"), public_proxy=proxy)
+    assert public.get("/repos/Flanxiyum001/Max") == {"private": False}
+    for _ in range(2):
+        with pytest.raises(SelfPlanError, match="github_access_denied"):
+            public.get("/repos/Flanxiyum001/Max")

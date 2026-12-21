@@ -26,14 +26,15 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from max_core.activity import ICONS, activity_icon, activity_line
 from max_core.gateway.privacy_guard import SPOKEN_PLACEHOLDER, redact_high_confidence_secrets
+from max_core.self_plan import MAX_ISSUES, DocumentName
 from max_core.web.device_auth import DeviceAuthError, Passkeys, SessionRegistry
 from max_core.web.github_connect import (
     GITHUB_MANIFEST_SCRIPT_SHA256,
@@ -43,6 +44,7 @@ from max_core.web.github_connect import (
 from max_core.web.mcp_hub import API_KEY_SERVICES, MCPHubError, WebMCPHub, connection_intent
 from max_core.web.mcp_hub import CATALOG as MCP_CATALOG
 from max_core.web.mcp_vault import MCPCredentialVault
+from max_core.web.plan_history import PlanHistory, PlanHistoryError
 from max_core.web.pr_sandbox import (
     GitHubPRSandbox,
     SandboxError,
@@ -82,7 +84,13 @@ class ApiKeyBody(BaseModel):
 
 
 class SelfPlanBody(BaseModel):
-    issues: list[int] = Field(default_factory=list, max_length=3)
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    issues: list[Annotated[int, Field(ge=1, le=9_999_999_999)]] = Field(
+        default_factory=list, max_length=MAX_ISSUES
+    )
+    document: DocumentName | None = None
+    save_sources: bool = False
 
 
 class CloseoutIn(BaseModel):
@@ -448,11 +456,19 @@ def create_app(
     def index() -> FileResponse:
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/self-plan")
+    def plan_page(request: Request) -> Response:
+        if not authed(request):
+            return RedirectResponse("/", status_code=303)
+        return FileResponse(STATIC / "self-plan.html")
+
     @app.get("/static/{name}")
     def static(name: str) -> FileResponse:
         types = {
             "routines.js": "text/javascript",
             "routines.css": "text/css",
+            "self-plan.js": "text/javascript",
+            "self-plan.css": "text/css",
             "orb.js": None,
             "orb.css": None,
             "icon.svg": "image/svg+xml",
@@ -953,27 +969,78 @@ def create_app(
         return {"ok": True}
 
     self_plan_lock = threading.Lock()
+    plan_history = PlanHistory(auth_dir)
+
+    def require_plan_owner(request: Request) -> None:
+        require(request)
+        origin = request.headers.get("origin")
+        if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+            raise HTTPException(403, "same_origin_required")
+
+    @app.get("/api/self-plan/history")
+    def recent_sources(request: Request) -> dict[str, Any]:
+        require_plan_owner(request)
+        try:
+            return {"entries": plan_history.recent()}
+        except PlanHistoryError:
+            raise HTTPException(503, "history_unavailable") from None
+
+    @app.delete("/api/self-plan/history")
+    def clear_sources(request: Request) -> dict[str, bool]:
+        require_plan_owner(request)
+        if not self_plan_lock.acquire(blocking=False):
+            raise HTTPException(429, "busy")
+        try:
+            plan_history.clear()
+            return {"cleared": True}
+        except PlanHistoryError:
+            raise HTTPException(503, "history_unavailable") from None
+        finally:
+            self_plan_lock.release()
 
     @app.post("/api/self-plan")
     def self_plan(body: SelfPlanBody, request: Request) -> dict[str, Any]:
-        """Owner-triggered, read-only plan for MAX's own repo (issue #39). Writes nothing."""
+        """Read-only GitHub planning. Only selected source metadata can be saved locally."""
         from max_core.self_plan import RepoReader, SelfPlanError, run_pilot
 
-        require(request)
+        require_plan_owner(request)
+        if not ask_limit.allow(_client_ip(request)):
+            raise HTTPException(429, "slow_down")
         sess = session()
         if sess is None or not hasattr(sess, "complete"):
             raise HTTPException(503, "model_not_configured")
         if not self_plan_lock.acquire(blocking=False):
             raise HTTPException(429, "busy")
 
+        public_proxy = (
+            env.get("HTTPS_PROXY", "") if env.get("MAX_SELF_PLAN_PUBLIC_PROXY") == "yes" else None
+        )
+
         def token() -> str | None:
+            require(request)
             try:
                 return hub.github.fresh_token()
             except Exception:
                 return None
 
         try:
-            return run_pilot(sess.complete, RepoReader(token), body.issues)
+            result = run_pilot(
+                sess.complete,
+                RepoReader(token, public_proxy=public_proxy),
+                body.issues,
+                document=body.document,
+                before_complete=lambda: require_plan_owner(request),
+            )
+            require(request)  # The session may have been revoked during the model call.
+            result["sources_saved"] = False
+            if body.save_sources:
+                try:
+                    plan_history.record(result["commit"], result["issues"], body.document)
+                except PlanHistoryError:
+                    # Don't ask the owner to repeat a potentially billable model call.
+                    return result
+                result["sources_saved"] = True
+            return result
         except SelfPlanError as error:
             raise HTTPException(409, error.code) from None
         finally:
