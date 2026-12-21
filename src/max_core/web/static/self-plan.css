@@ -1,0 +1,27 @@
+main { max-width: 820px; }
+h1 { margin: 48px 0 16px; }
+h2 { margin-top: 0; }
+form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; }
+form > * { grid-column: 1 / -1; }
+form label { font-size: 16px; }
+form label:not(.save) { grid-column: auto; min-width: 0; }
+.save { flex-direction: row; align-items: center; gap: 10px; margin-top: 8px; }
+.save input { flex-shrink: 0; margin: 0; accent-color: #a1e7d8; }
+form p { margin: 0; }
+button { justify-self: start; padding-inline: 20px; }
+button:disabled { opacity: .65; cursor: wait; }
+#status { margin-bottom: 0; }
+#status:empty { display: none; }
+.sources { display: flex; gap: 10px; flex-wrap: wrap; font-size: 14px; }
+.sources a { padding: 6px 10px; border: 1px solid #35535a; border-radius: 8px; overflow-wrap: anywhere; }
+.sources a:hover { background: #10242c; }
+#plan { line-height: 1.75; margin-top: 22px; }
+summary { font-size: 18px; font-weight: 600; }
+#entries time { display: block; font-size: 14px; margin: 18px 0 8px; }
+#clear { margin-top: 24px; background: transparent; border-color: #af7e70; color: #ffc4b4; }
+@media (max-width: 600px) {
+  form { grid-template-columns: 1fr; }
+  form label, form button { margin: 0; }
+  .sources { gap: 6px; }
+  #plan { padding: 16px; }
+}

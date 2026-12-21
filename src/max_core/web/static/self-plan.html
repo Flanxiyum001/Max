@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Issue planner · MAX</title>
+  <link rel="stylesheet" href="/static/routines.css">
+  <link rel="stylesheet" href="/static/self-plan.css">
+  <script src="/static/self-plan.js" defer></script>
+</head>
+<body>
+<main>
+  <header><a href="/">← Back to MAX</a><span>FLANXIYUM001 / MAX</span></header>
+  <h1>Plan MAX issues</h1>
+  <p class="intro">Compare open issues with the architecture and get a suggested order of work. MAX can only read GitHub here.</p>
+  <section aria-label="Plan settings">
+    <form id="planner" autocomplete="off">
+      <label>Open issue numbers
+        <input id="issues" type="text" placeholder="e.g. 39, 40, 50" maxlength="50" aria-describedby="selection" spellcheck="false">
+      </label>
+      <label>Include a document excerpt
+        <select id="document">
+          <option value="">None</option>
+          <option value="PRODUCT_SPECIFICATION.md">Product specification</option>
+          <option value="TECHNICAL_DESIGN.md">Technical design</option>
+          <option value="ROADMAP.md">Roadmap</option>
+        </select>
+      </label>
+      <p class="muted" id="selection">Enter up to three numbers separated by commas. Leave blank for recently updated issues.</p>
+      <label class="save"><input id="save" type="checkbox"> Keep a local record of the sources for this plan</label>
+      <p class="muted">MAX sends issue text, architecture, document names and any selected excerpt to your configured model. Provider charges may apply.</p>
+      <button id="generate" type="submit">Generate plan</button>
+    </form>
+    <p id="status" role="status"></p>
+  </section>
+  <section id="result" hidden aria-labelledby="heading">
+    <h2 id="heading" tabindex="-1">Suggested plan</h2>
+    <p>Check the model’s claims against these sources. Files are pinned to the commit. Issues can change.</p>
+    <div id="sources"></div>
+    <article id="plan" class="update-text"></article>
+  </section>
+  <section>
+    <details id="history">
+      <summary>Saved sources</summary>
+      <p class="muted">The latest 20 saved runs on this server include only time, commit, issue numbers and document selection. Plan text is never saved here.</p>
+      <p id="history-status" role="status"></p>
+      <div id="entries"></div>
+      <button id="clear" type="button" hidden>Clear saved sources</button>
+    </details>
+  </section>
+</main>
+</body>
+</html>
