@@ -343,9 +343,12 @@ def create_app(
         raise RuntimeError("Set MAX_WEB_PASSCODE (at least 8 characters) before starting.")
     secret = (env.get("MAX_WEB_SECRET") or secrets.token_hex(32)).encode()
     secure_cookie = env.get("MAX_WEB_INSECURE_COOKIE", "") != "yes"
-    voice = env.get("MAX_WEB_VOICE", DEFAULT_VOICE)
-    rate = env.get("MAX_WEB_VOICE_RATE", "+6%")
-    pitch = env.get("MAX_WEB_VOICE_PITCH", "+2Hz")
+    from max_core.persona import resolve_voice_profile
+
+    voice_profile = resolve_voice_profile(env)
+    voice = env.get("MAX_WEB_VOICE") or voice_profile["edge"]
+    rate = env.get("MAX_WEB_VOICE_RATE") or voice_profile["rate"]
+    pitch = env.get("MAX_WEB_VOICE_PITCH") or voice_profile["pitch"]
     speak = tts or synthesize
     backup_cfg = tts_config(env)
     backup = tts_backup or synthesize_api

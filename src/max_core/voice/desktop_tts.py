@@ -176,7 +176,9 @@ class DesktopTextToSpeech:
         available_engines_fn: Callable[[], Sequence[str]] | None = None,
         audio_outputs_fn: Callable[[], Sequence[_QtAudioDeviceProtocol]] | None = None,
     ) -> None:
-        self._preference = preference if preference is not None else VoicePreference()
+        self._preference = (
+            preference if preference is not None else VoicePreference.from_env(os.environ)
+        )
         if not isinstance(self._preference, VoicePreference):
             raise VoiceError("invalid_voice_preference")
 

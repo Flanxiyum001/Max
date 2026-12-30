@@ -50,7 +50,16 @@ class PiperSpeaker:
     def __init__(self, env: dict[str, str], cache_dir: Path) -> None:
         self.enabled = env.get("MAX_PIPER", "on").strip().lower() not in {"off", "no", "0"}
         self._model = env.get("MAX_PIPER_MODEL", "").strip()
-        self._name = env.get("MAX_PIPER_VOICE", DEFAULT_PIPER_VOICE).strip()
+        profile_name = env.get("MAX_VOICE_PROFILE", "").strip()
+        if "MAX_PIPER_VOICE" in env and env["MAX_PIPER_VOICE"].strip():
+            default_name = env["MAX_PIPER_VOICE"].strip()
+        elif profile_name:
+            from max_core.persona import resolve_voice_profile
+
+            default_name = resolve_voice_profile(env)["piper"]
+        else:
+            default_name = DEFAULT_PIPER_VOICE
+        self._name = default_name
         self._cache = cache_dir
         self._length = float(env.get("MAX_PIPER_LENGTH_SCALE", "0.95"))
         self._voice: Any = None
