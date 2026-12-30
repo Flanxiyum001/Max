@@ -54,7 +54,7 @@ jobs:
         if: failure()
         run: python -m ruff format --diff src tests
       - name: Static typing
-        run: python -m mypy src/max_core
+        run: python -m mypy --python-version ${{ matrix.python-version }} src/max_core
       - name: Apply PostgreSQL migrations
         run: python -m alembic upgrade head
       - name: Unit and security tests
