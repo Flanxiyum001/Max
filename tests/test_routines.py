@@ -197,10 +197,7 @@ def test_non_morning_routines_deliver_through_take_update(tmp_path: Path) -> Non
             "enabled": True,
         }
     )
-    r.configure(
-        {"paused": False, "timezone": "UTC", "quiet_start": "23:00", "quiet_end": "06:00"}
-    )
+    r.configure({"paused": False, "timezone": "UTC", "quiet_start": "23:00", "quiet_end": "06:00"})
     assert r.tick(lambda rule, _: f"{rule['kind']}: wrap up", at(21, 5)) == 1
     assert r.take_update() == "evening: wrap up"
     assert r.take_update() is None
-

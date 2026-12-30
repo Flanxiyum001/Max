@@ -647,4 +647,3 @@ def test_web_orb_includes_closeout_ui_and_endpoints(tmp_path: Path) -> None:
     assert save_res.status_code == 200
     assert save_res.json() == {"saved": True}
     assert saved_notes == [draft]
-
