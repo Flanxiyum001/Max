@@ -173,3 +173,34 @@ def test_custom_followup_days_and_goal_deletion(tmp_path: Path) -> None:
     assert not r.snapshot()["goals"]
     r.remove("routines", key)
     assert key not in [item["id"] for item in r.snapshot()["routines"]]
+
+
+def test_non_morning_routines_deliver_through_take_update(tmp_path: Path) -> None:
+    r = Routines(tmp_path, {"MAX_TIMEZONE": "UTC"})
+    r.save_routine(
+        {
+            "id": "morning",
+            "kind": "morning",
+            "title": "Morning brief",
+            "time": "08:00",
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "enabled": False,
+        }
+    )
+    r.save_routine(
+        {
+            "id": "evening",
+            "kind": "evening",
+            "title": "Evening check-in",
+            "time": "21:00",
+            "days": [0, 1, 2, 3, 4, 5, 6],
+            "enabled": True,
+        }
+    )
+    r.configure(
+        {"paused": False, "timezone": "UTC", "quiet_start": "23:00", "quiet_end": "06:00"}
+    )
+    assert r.tick(lambda rule, _: f"{rule['kind']}: wrap up", at(21, 5)) == 1
+    assert r.take_update() == "evening: wrap up"
+    assert r.take_update() is None
+

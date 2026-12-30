@@ -85,6 +85,26 @@
   <div id="ctx-foot" class="ctx-foot">Last updated just now. Send a message to refresh.</div>
 </section>
 
+<button id="closeout-toggle" class="hidden" type="button">End-of-day check-in</button>
+<section id="closeout-panel" class="hidden" aria-label="End-of-day check-in">
+  <div class="connections-heading"><strong>End-of-day check-in</strong><button id="closeout-close" type="button" aria-label="Close check-in">×</button></div>
+  <p>Share what you finished or what's still open. MAX drafts a note for you to review before saving.</p>
+  <form id="closeout-form">
+    <textarea id="closeout-input" rows="3" maxlength="2000" placeholder="What did you finish today, or what's still on your mind?" aria-label="Notes about your day"></textarea>
+    <div class="closeout-actions">
+      <button id="closeout-draft-btn" type="submit">Draft closeout</button>
+    </div>
+  </form>
+  <div id="closeout-draft-box" class="hidden">
+    <label for="closeout-draft">Review draft before saving</label>
+    <textarea id="closeout-draft" rows="7" maxlength="2000" aria-label="Closeout draft"></textarea>
+    <div class="closeout-actions">
+      <button id="closeout-save" type="button">Save to day notes</button>
+      <button id="closeout-discard" type="button">Discard</button>
+    </div>
+  </div>
+  <p id="closeout-status" role="status" aria-live="polite"></p>
+</section>
 <script src="/static/orb.js"></script>
 <a id="routines-link" href="/routines">Routines &amp; briefings</a>
 </body>
