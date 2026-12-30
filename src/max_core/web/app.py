@@ -1265,14 +1265,11 @@ def _default_session(
     from max_core.gateway_trial import TrialSettings
 
     options = SessionOptions.from_env(env)
-    options = SessionOptions(
-        data_dir=options.data_dir,
+    options = dataclasses.replace(
+        options,
         workspace=None,
-        cloud_personal_tools=options.cloud_personal_tools,
         enable_shell=False,
-        enable_web=options.enable_web,
         host_tools=False,
-        comms_env=options.comms_env,  # email / WhatsApp Cloud API work from the web
     )
     session = AssistantSession(
         TrialSettings.from_env(env), options, github_connector=github_connector

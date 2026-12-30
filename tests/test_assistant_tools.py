@@ -379,3 +379,29 @@ def test_background_task_reads_only_and_is_announced(tmp_path: Path) -> None:
         assert session.store.recall("") == []  # the effectful tool was refused
     finally:
         session.close()
+
+
+def test_recall_uses_hybrid_index_across_facts_memory_md_and_notes_with_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AssistantStore(tmp_path)
+    store.remember("Owner likes cardamom chai")
+    (tmp_path / "MEMORY.md").write_text("- Prefers morning standups at 09:00.\n", encoding="utf-8")
+    notes_dir = tmp_path / "notes"
+    notes_dir.mkdir()
+    (notes_dir / "travel.txt").write_text(
+        "Flight departs from Bengaluru terminal 2.", encoding="utf-8"
+    )
+
+    assert any("cardamom chai" in hit["fact"] for hit in store.recall("cardamom"))
+    assert any("morning standups" in hit["fact"] for hit in store.recall("standups"))
+    assert any("Bengaluru" in hit["fact"] for hit in store.recall("Bengaluru"))
+
+    from max_core import memory_recall
+
+    def _boom(*_args: object, **_kwargs: object) -> bool:
+        raise memory_recall.MemoryRecallError("memory_unavailable", 500)
+
+    monkeypatch.setattr(memory_recall.MemoryRecallIndex, "sync", _boom)
+    fallback = store.recall("cardamom")
+    assert [h["fact"] for h in fallback] == ["Owner likes cardamom chai"]

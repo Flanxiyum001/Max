@@ -1411,11 +1411,13 @@ class LocalToolRegistry:
         _approval_id: str | None,
     ) -> dict[str, object]:
         index = self._memory_index_for_tool()
+        memory_json_path = self._notes_dir.parent / "memory.json"
         try:
             index.sync(
                 self._notes_dir if self._notes_dir.is_dir() else None,
                 terminal_task_documents(self._task_store, self._owner_id),
                 self._memory_md_path,
+                memory_json_path if memory_json_path.is_file() else None,
             )
             hits = index.search(args["query"], limit=args.get("limit", 8))
         except MemoryRecallError as error:

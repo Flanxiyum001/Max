@@ -141,3 +141,32 @@ def test_uses_connected_github_account_when_no_token(tmp_path: Path) -> None:
     sync._http = gh.client
     assert sync.pull() == 1 and gh.auth == {"Bearer ghu_connected_account"}
     assert MemoryRepoSync.from_env({"MAX_MEMORY_SYNC": "off"}, tmp_path, github=connector) is None
+
+
+def test_syncs_routines_sessions_memory_md_and_checkpoints_wal(tmp_path: Path) -> None:
+    import sqlite3
+
+    gh = FakeGitHub({})
+    sync = MemoryRepoSync("o/Max-memory", "tok", tmp_path, http=gh.client)
+    sync.pull()
+
+    (tmp_path / "MEMORY.md").write_text("- Owner likes espresso.\n", encoding="utf-8")
+    (tmp_path / "sessions.sqlite3").write_bytes(b"SQLite-sessions")
+
+    db_path = tmp_path / "routines.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE items (name TEXT)")
+    conn.execute("INSERT INTO items VALUES ('wal_marker_value')")
+    conn.commit()
+    try:
+        assert sync.push() == 3
+    finally:
+        conn.close()
+
+    assert set(gh.puts) == {
+        "state/web/MEMORY.md",
+        "state/web/routines.sqlite3",
+        "state/web/sessions.sqlite3",
+    }
+    assert b"wal_marker_value" in gh.files["state/web/routines.sqlite3"]

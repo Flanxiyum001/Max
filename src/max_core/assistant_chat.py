@@ -14,7 +14,7 @@ import math
 import re
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -524,11 +524,15 @@ class AssistantChatService:
         *,
         tool_executor: ToolExecutor | None = None,
         on_tool_activity: Callable[[str, str], None] | None = None,
+        system_context: str | None = None,
     ) -> ChatTurnResult:
         """Synchronous chat entrypoint safe for ``QThreadPool`` worker threads."""
         return asyncio.run(
             self.send_message_async(
-                user_text, tool_executor=tool_executor, on_tool_activity=on_tool_activity
+                user_text,
+                tool_executor=tool_executor,
+                on_tool_activity=on_tool_activity,
+                system_context=system_context,
             )
         )
 
@@ -587,20 +591,27 @@ class AssistantChatService:
         history_groups: list[tuple[ChatMessage, ...]],
         turn_messages: Sequence[ChatMessage],
         wire_tools: tuple[ToolDefinition, ...],
+        system_context: str | None = None,
     ) -> GatewayRequest | ChatTurnResult:
         provider_id, model_id = spec.provider_id, spec.model_id
         persona_msg = persona_message(mode)
+        extra_sys_msg = (
+            ChatMessage("system", _bound_message_text(system_context))
+            if isinstance(system_context, str) and system_context.strip()
+            else None
+        )
+        extra_count = 1 if extra_sys_msg is not None else 0
         in_rate = spec.input_usd_per_million or Decimal(0)
         out_rate = spec.output_usd_per_million or Decimal(0)
         max_cost_scaled = max_cost_decimal * Decimal(1_000_000)
 
         working_groups = list(history_groups)
-        max_history_msgs = min(self._max_history_messages, _MAX_PRE_PERSONA_MESSAGES)
+        max_history_msgs = min(self._max_history_messages, _MAX_PRE_PERSONA_MESSAGES - extra_count)
 
         while True:
             history_msgs = [msg for group in working_groups for msg in group]
             candidate_msgs = [*history_msgs, *turn_messages]
-            if len(candidate_msgs) > _MAX_PRE_PERSONA_MESSAGES or (
+            if len(candidate_msgs) + extra_count > _MAX_PRE_PERSONA_MESSAGES or (
                 working_groups and len(candidate_msgs) > max_history_msgs
             ):
                 if working_groups:
@@ -615,7 +626,12 @@ class AssistantChatService:
                 )
 
             try:
-                envelope_bytes = request_envelope_bytes((persona_msg, *candidate_msgs), wire_tools)
+                envelope_msgs = (
+                    (persona_msg, extra_sys_msg, *candidate_msgs)
+                    if extra_sys_msg is not None
+                    else (persona_msg, *candidate_msgs)
+                )
+                envelope_bytes = request_envelope_bytes(envelope_msgs, wire_tools)
             except (TypeError, ValueError, RecursionError):
                 return ChatTurnResult(
                     ok=False,
@@ -694,7 +710,13 @@ class AssistantChatService:
                 timeout_seconds=self._timeout_seconds,
                 tools=wire_tools,
             )
-            return with_persona(base_request, mode=mode)
+            prepared = with_persona(base_request, mode=mode)
+            if extra_sys_msg is not None:
+                prepared = replace(
+                    prepared,
+                    messages=(prepared.messages[0], extra_sys_msg, *prepared.messages[1:]),
+                )
+            return prepared
         except (PersonaError, ValueError, RecursionError):
             return ChatTurnResult(
                 ok=False,
@@ -826,6 +848,7 @@ class AssistantChatService:
         *,
         tool_executor: ToolExecutor | None = None,
         on_tool_activity: Callable[[str, str], None] | None = None,
+        system_context: str | None = None,
     ) -> ChatTurnResult:
         """Async chat turn with persona injection, egress guard, and bounded tool loop."""
         p_name, m_id = self._provider_identity()
@@ -915,6 +938,7 @@ class AssistantChatService:
             total_cost=None,
             replace_group=None,
             on_tool_activity=on_tool_activity,
+            system_context=system_context,
         )
 
     async def resume_approval_async(
@@ -1214,6 +1238,7 @@ class AssistantChatService:
         total_cost: Decimal | None,
         replace_group: tuple[ChatMessage, ...] | None,
         on_tool_activity: Callable[[str, str], None] | None = None,
+        system_context: str | None = None,
     ) -> ChatTurnResult:
         failures = ToolFailureGuard()
 
@@ -1245,6 +1270,7 @@ class AssistantChatService:
                 history_groups=history_snapshot,
                 turn_messages=turn_messages,
                 wire_tools=codec.wire_tools,
+                system_context=system_context,
             )
             if isinstance(prepared, ChatTurnResult):
                 return ChatTurnResult(
