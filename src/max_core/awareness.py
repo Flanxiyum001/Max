@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ctypes
 import datetime as _dt
+import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -29,6 +30,9 @@ from typing import Any
 from max_core.journal import redact
 
 HEADS_UP_MINUTES = 15
+DEFAULT_MEETING_ALERT_MINUTES = 20
+MIN_MEETING_ALERT_MINUTES = 5
+MAX_MEETING_ALERT_MINUTES = 60
 BREAK_AFTER_MINUTES = 90
 LATE_START_HOUR, LATE_END_HOUR = 1, 5
 MAX_TITLE = 90
@@ -48,9 +52,26 @@ def enabled(env: Mapping[str, str]) -> bool:
     return env.get("MAX_AWARENESS", "on").strip().lower() not in {"off", "no", "0", "false"}
 
 
+def meeting_alert_minutes(env: Mapping[str, str] | None = None) -> int:
+    """Lead time in minutes for upcoming calendar meeting alerts, clamped to 5..60."""
+    source = os.environ if env is None else env
+    raw = source.get("MAX_MEETING_ALERT_MINUTES", "").strip()
+    if not raw:
+        return DEFAULT_MEETING_ALERT_MINUTES
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MEETING_ALERT_MINUTES
+    return max(MIN_MEETING_ALERT_MINUTES, min(MAX_MEETING_ALERT_MINUTES, value))
+
+
 def _clean(text: str, limit: int) -> str:
     text = "".join(ch if ch.isprintable() else " " for ch in text)
     return redact(" ".join(text.split()))[:limit]
+
+
+def _is_calendar_event(item: Mapping[str, Any]) -> bool:
+    return str(item.get("id") or "").startswith("cal:")
 
 
 def windows_foreground() -> Foreground | None:
@@ -171,8 +192,18 @@ def _due(item: Mapping[str, Any]) -> _dt.datetime | None:
 
 
 class Awareness:
-    def __init__(self, probe: Probe | None = None) -> None:
+    def __init__(
+        self,
+        probe: Probe | None = None,
+        *,
+        meeting_alert_minutes: int | None = None,
+    ) -> None:
         self._probe = probe or default_probe
+        self._meeting_alert_minutes = (
+            max(MIN_MEETING_ALERT_MINUTES, min(MAX_MEETING_ALERT_MINUTES, meeting_alert_minutes))
+            if meeting_alert_minutes is not None
+            else None
+        )
         self._current: Foreground | None = None
         self._key: str | None = None
         self._since: dict[str, _dt.datetime] = {}
@@ -232,14 +263,40 @@ class Awareness:
 
     # what MAX says on her own ------------------------------------------------------
     def suggestions(
-        self, now: _dt.datetime, reminders: list[dict[str, Any]], title: str = "boss"
+        self,
+        now: _dt.datetime,
+        upcoming: list[dict[str, Any]],
+        title: str = "boss",
+        *,
+        alert_minutes: int | None = None,
     ) -> list[str]:
         out: list[str] = []
-        for item in reminders:
+        meeting_window = (
+            max(MIN_MEETING_ALERT_MINUTES, min(MAX_MEETING_ALERT_MINUTES, alert_minutes))
+            if alert_minutes is not None
+            else self._meeting_alert_minutes
+            if self._meeting_alert_minutes is not None
+            else meeting_alert_minutes()
+        )
+        for item in upcoming:
             when = _due(item)
             if when is None:
                 continue
             left = (when - now).total_seconds() / 60
+            if _is_calendar_event(item):
+                if 0 < left <= meeting_window:
+                    event_id = str(item.get("id") or "")
+                    event_date = str(
+                        item.get("date") or when.astimezone(now.tzinfo).date().isoformat()
+                    )
+                    key = f"meeting:{event_id}:{event_date}:{when.isoformat()}"
+                    if key not in self._said:
+                        self._said.add(key)
+                        mins = max(1, round(left))
+                        unit = "minute" if mins == 1 else "minutes"
+                        meeting_title = _clean(str(item.get("text") or ""), 80) or "Calendar event"
+                        out.append(f"Meeting in {mins} {unit}: {meeting_title}.")
+                continue
             key = f"soon:{item.get('id')}:{item.get('due')}"
             if 1 <= left <= HEADS_UP_MINUTES and key not in self._said:
                 self._said.add(key)

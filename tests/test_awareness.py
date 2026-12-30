@@ -154,10 +154,70 @@ def test_awareness_covers_calendar_meetings(tmp_path) -> None:  # type: ignore[n
         system = " ".join(m["content"] for m in seen[-1]["messages"] if m["role"] == "system")
         assert "Design review" in system
         nudges = session.suggestions()
-        assert any("Heads up" in n and "Design review" in n for n in nudges)
+        assert any("Meeting in" in n and "Design review" in n for n in nudges)
         assert session.suggestions() == []  # said once
     finally:
         session.close()
+
+
+def test_upcoming_meeting_alert_default_20_minutes_and_dedup(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.delenv("MAX_MEETING_ALERT_MINUTES", raising=False)
+    a = Awareness(lambda: None)
+    soon = {
+        "id": "cal:evt-1",
+        "text": "Design review",
+        "due": (T0 + _dt.timedelta(minutes=18)).isoformat(),
+        "date": T0.date().isoformat(),
+    }
+    later = {
+        "id": "cal:evt-2",
+        "text": "Later sync",
+        "due": (T0 + _dt.timedelta(minutes=25)).isoformat(),
+        "date": T0.date().isoformat(),
+    }
+    past = {
+        "id": "cal:evt-0",
+        "text": "Already started",
+        "due": T0.isoformat(),
+        "date": T0.date().isoformat(),
+    }
+    assert a.suggestions(T0, [past, soon, later]) == ["Meeting in 18 minutes: Design review."]
+    # Deduplicated: calling again closer to the meeting does not re-alert.
+    assert a.suggestions(T0 + _dt.timedelta(minutes=8), [soon]) == []
+    # Same UID on a different date is alerted once for that occurrence.
+    next_day = T0 + _dt.timedelta(days=1)
+    next_occ = {
+        "id": "cal:evt-1",
+        "text": "Design review",
+        "due": (next_day + _dt.timedelta(minutes=12)).isoformat(),
+        "date": next_day.date().isoformat(),
+    }
+    assert a.suggestions(next_day, [next_occ]) == ["Meeting in 12 minutes: Design review."]
+    assert a.suggestions(next_day + _dt.timedelta(minutes=2), [next_occ]) == []
+
+
+def test_meeting_alert_minutes_env_clamped_and_sanitized() -> None:
+    from max_core.awareness import meeting_alert_minutes
+
+    assert meeting_alert_minutes({}) == 20
+    assert meeting_alert_minutes({"MAX_MEETING_ALERT_MINUTES": "2"}) == 5
+    assert meeting_alert_minutes({"MAX_MEETING_ALERT_MINUTES": "120"}) == 60
+    assert meeting_alert_minutes({"MAX_MEETING_ALERT_MINUTES": "35"}) == 35
+    assert meeting_alert_minutes({"MAX_MEETING_ALERT_MINUTES": "bad"}) == 20
+
+    a = Awareness(Probe(), meeting_alert_minutes=30)
+    dirty = {
+        "id": "cal:dirty",
+        "text": "Sync\nwith\tpassword=hunter2 " + "x" * 200,
+        "due": (T0 + _dt.timedelta(minutes=25)).isoformat(),
+        "date": T0.date().isoformat(),
+    }
+    alerts = a.suggestions(T0, [dirty])
+    assert len(alerts) == 1
+    assert alerts[0].startswith("Meeting in 25 minutes: ")
+    assert "hunter2" not in alerts[0]
+    assert "\n" not in alerts[0]
+    assert len(alerts[0]) <= 120
 
 
 def test_upcoming_sorts_by_instant_across_offsets() -> None:

@@ -1408,12 +1408,14 @@ input.addEventListener("input", () => { if (!input.value) input.classList.add("h
 // ---------------------------------------------------------------- reminders
 const pendingReminders = [];
 const pendingTasks = [];
+const pendingNudges = [];
 setInterval(async () => {
   if (!authed || busy || listening || transcribing || speechRun) return;
   try {
-    const { due, done } = await (await api("/api/reminders/due")).json();
+    const { due, done, nudges } = await (await api("/api/reminders/due")).json();
     pendingReminders.push(...due);
     pendingTasks.push(...(done || []));
+    pendingNudges.push(...(nudges || []));
     if (pendingReminders.length && !busy && !listening && !transcribing && !speechRun) {
       await say("Reminder: " + pendingReminders.splice(0).join(" · "));
       return;
@@ -1421,6 +1423,10 @@ setInterval(async () => {
     // Background tasks that finished while you were doing something else.
     if (pendingTasks.length && !busy && !listening && !transcribing && !speechRun) {
       await say(pendingTasks.splice(0).join(" "));
+      return;
+    }
+    if (pendingNudges.length && !busy && !listening && !transcribing && !speechRun) {
+      await say(pendingNudges.splice(0).join(" "));
       return;
     }
     // Morning brief: the server decides if it's due (once a day, from MAX_BRIEF_TIME).

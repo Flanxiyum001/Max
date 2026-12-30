@@ -156,11 +156,39 @@ def test_approval_displays_full_arguments() -> None:
 def test_reminders_and_speech(web) -> None:  # type: ignore[no-untyped-def]
     client, _ = web
     login(client)
-    assert client.get("/api/reminders/due").json() == {"due": ["stretch"], "done": []}
-    assert client.get("/api/reminders/due").json() == {"due": [], "done": []}
+    assert client.get("/api/reminders/due").json() == {"due": ["stretch"], "done": [], "nudges": []}
+    assert client.get("/api/reminders/due").json() == {"due": [], "done": [], "nudges": []}
     audio = client.post("/api/speak", json={"text": "Hello"})
     assert audio.headers["content-type"] == "audio/mpeg"
     assert audio.content == b"ID3en-IE-EmilyNeural"
+
+
+def test_reminders_due_returns_nudges() -> None:
+    class NudgeSession(FakeSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.due = []
+            self.nudges = ["Meeting in 18 minutes: Design review."]
+
+        def suggestions(self) -> list[str]:
+            out, self.nudges = self.nudges, []
+            return out
+
+    app = create_app(
+        {"MAX_WEB_PASSCODE": PASS, "MAX_WEB_INSECURE_COOKIE": "yes"},
+        session_factory=NudgeSession,
+        tts=fake_tts,
+    )
+    client = TestClient(app)
+    login(client)
+    assert client.get("/api/reminders/due").json() == {
+        "due": [],
+        "done": [],
+        "nudges": ["Meeting in 18 minutes: Design review."],
+    }
+    assert client.get("/api/reminders/due").json() == {"due": [], "done": [], "nudges": []}
+    js = client.get("/static/orb.js").text
+    assert "pendingNudges" in js and "nudges" in js
 
 
 def test_unconfigured_model_is_reported(tmp_path: Path) -> None:
