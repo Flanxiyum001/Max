@@ -561,7 +561,10 @@ class OrbWindow(QWidget):
         self._voice_failed: str | None = None
         self._recorder_proxy: Any = None
         self._voice_turn = False
+        from max_core.voice.barge_in import BargeInGate
+
         self._speech_cursor = SpeechCursor()
+        self._barge_in = BargeInGate()
         self._speak_poll = QTimer(self)
         self._speak_poll.setInterval(300)
         self._speak_poll.timeout.connect(self._poll_speaking)
@@ -681,9 +684,32 @@ class OrbWindow(QWidget):
             or (self._voice is not None and self._voice.is_recording)
         )
 
+    def observe_barge_in(
+        self,
+        vad_probability: float,
+        *,
+        echo_suppression_verified: bool,
+        microphone_enabled: bool = True,
+    ) -> bool:
+        """Fail-closed hardware barge-in: only interrupt playback after verified AEC + VAD."""
+        playback_active = self._is_speaking() or self._speak_poll.isActive()
+        triggered = self._barge_in.observe(
+            vad_probability,
+            microphone_enabled=microphone_enabled,
+            playback_active=playback_active,
+            echo_suppression_verified=echo_suppression_verified,
+        )
+        if triggered:
+            self._pause_speech()
+            if not self._busy and self._pending_approval is None and not self._closing:
+                self.orb.set_state(LISTENING)
+        return triggered
+
     def _on_wake_event(self, kind: str, text: str) -> None:
         if self._closing or self._busy or self._pending_approval is not None:
             return
+        if self._is_speaking() or self._speak_poll.isActive():
+            self._pause_speech()
         title = getattr(self, "_owner_word", "boss")
         if kind == "wake":
             if self.tray is not None and not self.isVisible():
