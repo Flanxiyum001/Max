@@ -10,6 +10,11 @@ const githubSetupStatus = $("github-setup-status"), githubCallback = $("github-c
 const sandboxLink = $("sandbox-link");
 const appsToggle = $("connections-toggle"), appsPanel = $("connections-panel");
 const appsList = $("connections-list"), toolList = $("tool-list");
+const closeoutToggle = $("closeout-toggle"), closeoutPanel = $("closeout-panel");
+const closeoutForm = $("closeout-form"), closeoutInput = $("closeout-input");
+const closeoutDraftBtn = $("closeout-draft-btn"), closeoutDraftBox = $("closeout-draft-box");
+const closeoutDraft = $("closeout-draft"), closeoutSave = $("closeout-save");
+const closeoutDiscard = $("closeout-discard"), closeoutStatus = $("closeout-status");
 const MCP_APPS = Object.freeze({
   github: ["GitHub", ["github.com"]],
   cloudflare: ["Cloudflare", ["cloudflare.com"]],
@@ -225,6 +230,7 @@ function showLogin() {
   clearConnectionAction();
   sandboxLink.classList.add("hidden");
   appsToggle.classList.add("hidden"); appsPanel.classList.add("hidden");
+  closeoutToggle.classList.add("hidden"); closeoutPanel.classList.add("hidden");
   hint.textContent = "enter passcode"; passcode.focus();
 }
 loginForm.addEventListener("submit", async (e) => {
@@ -242,6 +248,7 @@ async function boot() {
   if (!s.authed) return showLogin();
   authed = true; sttReady = !!s.stt_ready;
   appsToggle.classList.remove("hidden");
+  closeoutToggle.classList.remove("hidden");
   hint.textContent = "type to talk · space or tap the orb to speak";
   if (!s.model_ready) { setState("error", 3000); show(ERRORS.model_not_configured); }
   else show("Hello. I'm here.", 4000);
@@ -365,6 +372,80 @@ async function showContextPanel(spoken = false) {
 $("ctx-close").addEventListener("click", () => ctxPanel.classList.add("hidden"));
 $("ctx-refresh").addEventListener("click", () => { if (!busy && !transcribing && !listening) showContextPanel(false); });
 
+const CLOSEOUT_QUERY = /^\/closeout(?:\s+([\s\S]*))?$/i;
+
+function openCloseoutPanel(initialText = "") {
+  appsPanel.classList.add("hidden");
+  ctxPanel.classList.add("hidden");
+  closeoutPanel.classList.remove("hidden");
+  closeoutStatus.textContent = "";
+  if (initialText) closeoutInput.value = initialText.slice(0, 2000);
+  closeoutInput.focus();
+}
+
+async function draftCloseout(notes) {
+  closeoutDraftBtn.disabled = true;
+  closeoutSave.disabled = true;
+  closeoutStatus.textContent = "Drafting your end-of-day note…";
+  try {
+    const { draft } = await (await api("/api/closeout", { text: notes })).json();
+    if (!draft) {
+      closeoutStatus.textContent = "Could not generate a draft right now.";
+      return;
+    }
+    closeoutDraft.value = draft;
+    closeoutDraftBox.classList.remove("hidden");
+    closeoutStatus.textContent = "Review or edit the draft, then save to day notes.";
+  } catch (err) {
+    closeoutStatus.textContent = err.status === 429
+      ? "Another check-in or brief is running. Try again in a moment."
+      : "Could not draft the check-in.";
+  } finally {
+    closeoutDraftBtn.disabled = false;
+    closeoutSave.disabled = false;
+  }
+}
+
+closeoutToggle.addEventListener("click", () => {
+  if (!closeoutPanel.classList.contains("hidden")) {
+    closeoutPanel.classList.add("hidden");
+    return;
+  }
+  openCloseoutPanel();
+});
+$("closeout-close").addEventListener("click", () => closeoutPanel.classList.add("hidden"));
+closeoutForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await draftCloseout(closeoutInput.value.trim());
+});
+closeoutSave.addEventListener("click", async () => {
+  const text = closeoutDraft.value.trim();
+  if (!text) return;
+  closeoutSave.disabled = true;
+  closeoutStatus.textContent = "Saving…";
+  try {
+    const { saved } = await (await api("/api/closeout/save", { text })).json();
+    if (saved) {
+      closeoutDraftBox.classList.add("hidden");
+      closeoutDraft.value = "";
+      closeoutInput.value = "";
+      closeoutPanel.classList.add("hidden");
+      show("Saved to your day notes.", 5000);
+    } else {
+      closeoutStatus.textContent = "Nothing was saved.";
+    }
+  } catch {
+    closeoutStatus.textContent = "Could not save the day note.";
+  } finally {
+    closeoutSave.disabled = false;
+  }
+});
+closeoutDiscard.addEventListener("click", () => {
+  closeoutDraftBox.classList.add("hidden");
+  closeoutDraft.value = "";
+  closeoutStatus.textContent = "Draft discarded.";
+});
+
 async function ask(text, spoken) {
   if (busy || transcribing || listening || !text.trim()) return;
   if (rememberedJob()) {
@@ -372,6 +453,13 @@ async function ask(text, spoken) {
     return;
   }
   if (CTX_QUERY.test(text.trim())) { await showContextPanel(spoken); return; }
+  const closeoutMatch = CLOSEOUT_QUERY.exec(text.trim());
+  if (closeoutMatch) {
+    const notes = (closeoutMatch[1] || "").trim();
+    openCloseoutPanel(notes);
+    if (notes) await draftCloseout(notes);
+    return;
+  }
   clearConnectionAction();
   sandboxLink.classList.add("hidden");
   stopSpeaking(); stopWake(); stopMicLevel(); resetVoiceTranscript(); replayBtn.classList.add("hidden");

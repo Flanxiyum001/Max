@@ -45,12 +45,15 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -1104,6 +1107,11 @@ class OrbWindow(QWidget):
                 answer = "Enable MAX_ARCHIVE_SESSIONS=yes and enter /search followed by a phrase."
             self._show_answer(answer)
             return
+        if prompt == "/closeout" or prompt.startswith("/closeout "):
+            notes = prompt.removeprefix("/closeout").strip()
+            self.input.clear()
+            self._open_closeout(notes)
+            return
         if (
             self._speech_cursor.current
             and not self._speak_poll.isActive()
@@ -1309,6 +1317,112 @@ class OrbWindow(QWidget):
         )
         return True
 
+    def _open_closeout(self, initial_notes: str = "") -> None:
+        session = self.ensure_session()
+        if session is None or not hasattr(session, "end_of_day_draft"):
+            self._show_answer("Assistant session is not available right now.")
+            return
+
+        class _CloseoutBridge(QObject):
+            ready = Signal(str, str)
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("End-of-day check-in")
+        dialog.setMinimumWidth(460)
+        dialog.setStyleSheet(
+            "QDialog { background: #050a0d; color: #bfefff; }"
+            "QLabel { color: #9feaff; }"
+            "QPlainTextEdit { background: #03141b; color: #bfefff; border: 1px solid #1d5263; border-radius: 6px; padding: 6px; }"
+            "QPushButton { background: #06202a; color: #b6efff; border: 1px solid #1d5263; border-radius: 6px; padding: 6px 12px; }"
+            "QPushButton:hover { background: #0f3a48; }"
+        )
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("What did you finish today, or what's still open?"))
+        notes_edit = QPlainTextEdit(dialog)
+        notes_edit.setMaximumHeight(90)
+        if initial_notes:
+            notes_edit.setPlainText(initial_notes[:2000])
+        layout.addWidget(notes_edit)
+
+        status_label = QLabel("", dialog)
+        draft_label = QLabel("Review draft before saving:", dialog)
+        draft_edit = QPlainTextEdit(dialog)
+        draft_edit.setMinimumHeight(140)
+        draft_label.setVisible(False)
+        draft_edit.setVisible(False)
+
+        btn_row = QHBoxLayout()
+        draft_btn = QPushButton("Draft closeout", dialog)
+        save_btn = QPushButton("Save to day notes", dialog)
+        discard_btn = QPushButton("Discard", dialog)
+        save_btn.setVisible(False)
+        discard_btn.setVisible(False)
+        btn_row.addWidget(draft_btn)
+        btn_row.addWidget(save_btn)
+        btn_row.addWidget(discard_btn)
+        layout.addLayout(btn_row)
+        layout.addWidget(draft_label)
+        layout.addWidget(draft_edit)
+        layout.addWidget(status_label)
+
+        bridge = _CloseoutBridge(dialog)
+
+        def _on_ready(draft_text: str, err: str) -> None:
+            draft_btn.setEnabled(True)
+            if err:
+                status_label.setText(err)
+                return
+            if not draft_text:
+                status_label.setText("Could not generate a draft right now.")
+                return
+            draft_edit.setPlainText(draft_text)
+            draft_label.setVisible(True)
+            draft_edit.setVisible(True)
+            save_btn.setVisible(True)
+            discard_btn.setVisible(True)
+            status_label.setText("Review or edit the draft, then save to day notes.")
+
+        bridge.ready.connect(_on_ready)
+
+        def _run_draft() -> None:
+            draft_btn.setEnabled(False)
+            status_label.setText("Drafting your end-of-day note…")
+            text = notes_edit.toPlainText().strip()
+
+            def _worker() -> None:
+                try:
+                    out = session.end_of_day_draft(text) or ""
+                    bridge.ready.emit(out, "")
+                except Exception:
+                    bridge.ready.emit("", "Could not draft the check-in.")
+
+            threading.Thread(target=_worker, name="max-closeout", daemon=True).start()
+
+        def _save() -> None:
+            approved = draft_edit.toPlainText().strip()
+            if not approved:
+                return
+            if session.save_end_of_day(approved):
+                dialog.accept()
+                self._show_answer("Saved to your day notes.")
+            else:
+                status_label.setText("Could not save the day note.")
+
+        def _discard() -> None:
+            draft_edit.clear()
+            draft_label.setVisible(False)
+            draft_edit.setVisible(False)
+            save_btn.setVisible(False)
+            discard_btn.setVisible(False)
+            status_label.setText("Draft discarded.")
+
+        draft_btn.clicked.connect(_run_draft)
+        save_btn.clicked.connect(_save)
+        discard_btn.clicked.connect(_discard)
+        if initial_notes:
+            _run_draft()
+        dialog.exec()
+
     def contextMenuEvent(self, event: Any) -> None:
         menu = QMenu(self)
         menu.setStyleSheet(
@@ -1317,6 +1431,7 @@ class OrbWindow(QWidget):
         )
         dash = menu.addAction("Open dashboard")
         routines = menu.addAction("Routines & briefings") if self.companion is not None else None
+        closeout = menu.addAction("End-of-day check-in…")
         apps = menu.addAction("Connect apps…") if self.companion is not None else None
         reset = menu.addAction("New conversation")
         menu.addSeparator()
@@ -1327,6 +1442,8 @@ class OrbWindow(QWidget):
             self.open_dashboard.emit()
         elif routines is not None and chosen is routines:
             self._open_routines()
+        elif chosen is closeout:
+            self._open_closeout()
         elif apps is not None and chosen is apps:
             self._open_connections(None)
         elif chosen is reset and self._session is not None and not self._busy:

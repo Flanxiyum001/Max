@@ -610,3 +610,40 @@ def test_transcription_hint_never_carries_a_credential() -> None:
     client.get("/api/state")
     client.post("/api/transcribe", content=b"x" * 500, headers={"content-type": "audio/webm"})
     assert seen and FAKE_KEY not in seen[0] and "then restart" in seen[0]
+
+
+def test_web_orb_includes_closeout_ui_and_endpoints(tmp_path: Path) -> None:
+    saved_notes: list[str] = []
+
+    class CloseoutSess(FakeSession):
+        def end_of_day_draft(self, owner_words: str, env=None) -> str:  # type: ignore[no-untyped-def]
+            return f"Done today:\n- {owner_words or 'nothing mentioned'}\n\nStill open:\n- none"
+
+        def save_end_of_day(self, draft: str, env=None) -> bool:  # type: ignore[no-untyped-def]
+            saved_notes.append(draft)
+            return True
+
+    app = create_app(
+        {"MAX_WEB_PASSCODE": PASS, "MAX_WEB_INSECURE_COOKIE": "yes", "MAX_DATA_DIR": str(tmp_path)},
+        session_factory=CloseoutSess,
+        tts=fake_tts,
+    )
+    client = TestClient(app)
+    html = client.get("/").text
+    assert 'id="closeout-toggle"' in html
+    assert 'id="closeout-panel"' in html
+    assert 'id="closeout-save"' in html
+    js = client.get("/static/orb.js").text
+    assert "/api/closeout" in js and "/api/closeout/save" in js and "/closeout" in js
+
+    login(client)
+    draft_res = client.post("/api/closeout", json={"text": "Finished PR review"})
+    assert draft_res.status_code == 200
+    draft = draft_res.json()["draft"]
+    assert "Finished PR review" in draft
+    assert not saved_notes
+
+    save_res = client.post("/api/closeout/save", json={"text": draft})
+    assert save_res.status_code == 200
+    assert save_res.json() == {"saved": True}
+    assert saved_notes == [draft]
