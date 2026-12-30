@@ -86,6 +86,8 @@ class _Route:
     output_samples: int = 0
     estimated_cost: Decimal = Decimal(0)
     cost_samples: int = 0
+    redactions_blocked: int = 0
+    redactions_tokenized: int = 0
 
 
 def _percentile(values: deque[float], fraction: float) -> float | None:
@@ -242,6 +244,8 @@ class RouteStats:
                             if route.cost_samples
                             else None,
                             "cost_samples": route.cost_samples,
+                            "redactions_blocked": route.redactions_blocked,
+                            "redactions_tokenized": route.redactions_tokenized,
                         },
                     }
                 )
@@ -254,6 +258,25 @@ class RouteStats:
                     "only, not actual billing. Turn and provider-attempt counts differ."
                 ),
             }
+
+    def record_redaction(
+        self,
+        key: RouteKey,
+        *,
+        blocked: int = 0,
+        tokenized: int = 0,
+        generation: int | None = None,
+    ) -> None:
+        if blocked <= 0 and tokenized <= 0:
+            return
+        with self._lock:
+            route = self._route(key, generation)
+            if route is None:
+                return
+            if blocked > 0:
+                route.redactions_blocked += blocked
+            if tokenized > 0:
+                route.redactions_tokenized += tokenized
 
     def clear(self) -> None:
         with self._lock:
