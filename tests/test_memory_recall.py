@@ -293,3 +293,40 @@ def test_memory_propose_update_removal_flow(storage: tuple) -> None:
     assert result.output["op"] == "removed"  # type: ignore[index]
     md = workspace / "MEMORY.md"
     assert "Temporary fact" not in md.read_text(encoding="utf-8")
+
+
+def test_assistant_session_hybrid_recall_injects_notes_and_memory_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from max_core.assistant_session import AssistantSession
+
+    data_dir = tmp_path / "data"
+    notes_dir = data_dir / "notes"
+    notes_dir.mkdir(parents=True)
+    (notes_dir / "sprint.txt").write_text(
+        "Deployment checklist requires running database migrations first.", encoding="utf-8"
+    )
+    (data_dir / "MEMORY.md").write_text(
+        "# Memory\n\n- Owner prefers morning brief at 08:00 IST.\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("MAX_NOTES_DIR", str(notes_dir))
+    session = AssistantSession.from_env(
+        {
+            "MAX_TRIAL_DESTINATION": "verified_local",
+            "MAX_TRIAL_ENDPOINT": "http://127.0.0.1:11434/v1/chat/completions",
+            "MAX_TRIAL_ENDPOINT_LOCAL": "yes",
+            "MAX_TRIAL_LOCAL_EGRESS_REVIEWED": "yes",
+            "MAX_TRIAL_MODEL": "qwen3.5:4b",
+            "MAX_TRIAL_CONTEXT_TOKENS": "8192",
+            "MAX_DATA_DIR": str(data_dir),
+            "MAX_WORKSPACE_DIR": str(tmp_path),
+            "MAX_BACKGROUND_JOBS": "no",
+        }
+    )
+    try:
+        msgs = session._system("deployment checklist database migrations")
+        joined = "\n".join(m.content for m in msgs)
+        assert "Relevant notes and MEMORY.md recall" in joined
+        assert "database migrations" in joined
+    finally:
+        session.close()
