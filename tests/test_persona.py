@@ -152,3 +152,26 @@ def test_opted_in_mock_trial_sends_persona_but_never_executes_tools() -> None:
 
     assert asyncio.run(run()) == "Understood."
     assert len(seen) == 1 and len(seen[0]) == 2
+
+
+def test_female_voice_profile_resolution(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from max_core.persona import resolve_voice_profile
+    from max_core.web.piper_voice import DEFAULT_PIPER_VOICE, PiperSpeaker
+
+    default_profile = resolve_voice_profile({})
+    assert default_profile["edge"] == "en-IE-EmilyNeural"
+    assert default_profile["openai"] == "nova"
+
+    british = resolve_voice_profile({"MAX_VOICE_PROFILE": "british_calm"})
+    assert british["edge"] == "en-GB-SoniaNeural"
+    assert british["piper"] == "en_GB-cori-medium"
+
+    pref = VoicePreference.from_env({"MAX_VOICE_PROFILE": "irish_calm"})
+    assert pref.presentation == "feminine" and pref.locale == "en-IE"
+
+    speaker_default = PiperSpeaker({"MAX_PIPER": "off"}, tmp_path)
+    assert speaker_default._name == DEFAULT_PIPER_VOICE
+    speaker_profile = PiperSpeaker(
+        {"MAX_PIPER": "off", "MAX_VOICE_PROFILE": "british_calm"}, tmp_path
+    )
+    assert speaker_profile._name == "en_GB-cori-medium"

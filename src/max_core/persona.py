@@ -7,6 +7,7 @@ authorize a provider. The Gateway and MAX Trust retain those responsibilities.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -128,3 +129,51 @@ class VoicePreference:
     @property
     def selected(self) -> bool:
         return self.provider_id is not None and self.voice_id is not None
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> VoicePreference:
+        source = env or {}
+        profile_name = source.get("MAX_VOICE_PROFILE", "").strip().lower()
+        locale = source.get("MAX_VOICE_LOCALE", "").strip()
+        if not locale and profile_name in FEMALE_VOICE_PROFILES:
+            locale = FEMALE_VOICE_PROFILES[profile_name]["locale"]
+        provider = source.get("MAX_VOICE_PROVIDER", "").strip() or None
+        voice_id = source.get("MAX_VOICE_ID", "").strip() or None
+        return cls(
+            locale=locale or "en-GB",
+            provider_id=provider,
+            voice_id=voice_id,
+        )
+
+
+FEMALE_VOICE_PROFILES: dict[str, dict[str, str]] = {
+    "irish_calm": {
+        "locale": "en-IE",
+        "edge": "en-IE-EmilyNeural",
+        "rate": "+2%",
+        "pitch": "-1Hz",
+        "piper": "en_GB-jenny_dioco-medium",
+        "openai": "nova",
+    },
+    "british_calm": {
+        "locale": "en-GB",
+        "edge": "en-GB-SoniaNeural",
+        "rate": "+2%",
+        "pitch": "-1Hz",
+        "piper": "en_GB-cori-medium",
+        "openai": "nova",
+    },
+    "us_calm": {
+        "locale": "en-US",
+        "edge": "en-US-JennyNeural",
+        "rate": "+2%",
+        "pitch": "-1Hz",
+        "piper": "en_US-hfc_female-medium",
+        "openai": "nova",
+    },
+}
+
+
+def resolve_voice_profile(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    name = (env or {}).get("MAX_VOICE_PROFILE", "").strip().lower()
+    return dict(FEMALE_VOICE_PROFILES.get(name, FEMALE_VOICE_PROFILES["irish_calm"]))
