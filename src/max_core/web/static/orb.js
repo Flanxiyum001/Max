@@ -1283,6 +1283,7 @@ function startListening(opts = {}) {
   try { recognition.start(); } catch { listening = false; setState("idle"); }
 }
 function toggleListening() {
+  if (speechRun) { stopSpeaking(); startListening(); return; }
   if (listening) {
     if (recorder && recorder.state !== "inactive") recorder.stop();
     else recognition && recognition.stop();
