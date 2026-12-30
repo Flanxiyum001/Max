@@ -568,8 +568,9 @@ class OrbWindow(QWidget):
 
         self._speech_cursor = SpeechCursor()
         self._barge_in = BargeInGate()
+        self._listen_after_speak = False
         self._speak_poll = QTimer(self)
-        self._speak_poll.setInterval(300)
+        self._speak_poll.setInterval(60)
         self._speak_poll.timeout.connect(self._poll_speaking)
         self._brief_running = False
         self.brief_ready.connect(self._on_brief)
@@ -724,8 +725,12 @@ class OrbWindow(QWidget):
             self._show_answer(f"Yes, {title}?")
             self._hide_timer.stop()
             if self.ensure_voice() is not None and self._speak(f"Yes, {title}?"):
+                self._listen_after_speak = True
                 self._speak_poll.start()
-            self._wake.listen_for_command()
+            else:
+                self._listen_after_speak = False
+                if self._wake is not None:
+                    self._wake.listen_for_command()
         elif kind == "command":
             if text:
                 self._run_voice_command(text)
@@ -937,7 +942,7 @@ class OrbWindow(QWidget):
         text = speakable(text)
         if not text:
             return False
-        self._speech_cursor.begin(text[:1500])
+        self._speech_cursor.begin(text)
         return self._play_current_chunk()
 
     def _play_current_chunk(self) -> bool:
@@ -966,6 +971,7 @@ class OrbWindow(QWidget):
 
     def _poll_speaking(self) -> None:
         if self._closing:
+            self._listen_after_speak = False
             self._speak_poll.stop()
             return
         if not self._speak_poll.isActive():
@@ -975,9 +981,16 @@ class OrbWindow(QWidget):
             if self._play_current_chunk():
                 return
             self._speak_poll.stop()
+            if self._listen_after_speak:
+                self._listen_after_speak = False
+                if self._wake is not None and self._wake.enabled and not self._busy:
+                    self.orb.set_state(LISTENING)
+                    self._wake.listen_for_command()
+                    return
             self._idle_after_reply()
 
     def _pause_speech(self) -> None:
+        self._listen_after_speak = False
         if self._speak_poll.isActive():
             self._speak_poll.stop()
             if not self._is_speaking():

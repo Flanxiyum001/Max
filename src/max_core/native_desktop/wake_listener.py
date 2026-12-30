@@ -26,7 +26,6 @@ from max_core.voice.wake import RATE, LocalTranscriber, Segmenter, match_wake, t
 
 log = logging.getLogger(__name__)
 
-WAKE_CHECK_SECONDS = 3.0  # only the start of an utterance is checked for "Max"
 COMMAND_WAIT_SECONDS = 8.0
 
 
@@ -169,13 +168,10 @@ class WakeListener(QObject):
         if mode == "command":
             self.heard.emit("command", self._transcriber.transcribe(pcm, hint="").strip())
             return
-        head = pcm[: int(WAKE_CHECK_SECONDS * RATE) * 2]
-        woke, rest = match_wake(self._transcriber.transcribe(head))
+        woke, rest = match_wake(self._transcriber.transcribe(pcm))
         if not woke:
             return
-        if len(pcm) > len(head):  # they kept talking: read the whole request
-            woke, rest = match_wake(self._transcriber.transcribe(pcm))
-        self.heard.emit("wake", rest if woke else "")
+        self.heard.emit("wake", rest)
 
 
 def make_listener(muted: Callable[[], bool], model: str, parent: QObject) -> WakeListener | None:

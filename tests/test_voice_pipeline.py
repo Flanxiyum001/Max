@@ -151,3 +151,23 @@ def test_already_interrupted_does_not_start_microphone_or_model() -> None:
         assert result.interrupted and sink.stops == 1
 
     asyncio.run(check())
+
+
+def test_speech_cursor_handles_multi_sentence_over_1500_chars() -> None:
+    from max_core.voice.turn_resume import MAX_SPEECH_CHARS, SpeechCursor
+
+    sentences = [f"Sentence {i:02d} has enough detail to exceed the old limit." for i in range(40)]
+    full_text = " ".join(sentences)
+    assert len(full_text) > 1500
+    assert len(full_text) < MAX_SPEECH_CHARS
+
+    cursor = SpeechCursor()
+    cursor.begin(full_text)
+
+    collected: list[str] = []
+    while cursor.current:
+        collected.append(cursor.current)
+        cursor.advance()
+
+    assert collected == sentences
+    assert sum(len(s) for s in collected) > 1500
