@@ -134,26 +134,35 @@ class AssistantStore:
                 memory_json if memory_json.is_file() else None,
             )
             hits = index.search(normalized[:300], limit=min(max(1, limit), 8))
+            query_tokens = [w for w in re.findall(r"[a-z0-9]+", normalized.lower()) if len(w) >= 2]
             for hit in hits:
                 if hit.source == "fact":
                     if hit.ref in by_id:
-                        results.append(by_id[hit.ref])
+                        candidate = by_id[hit.ref]
+                        if not query_tokens or any(
+                            t in candidate.get("fact", "").lower() for t in query_tokens
+                        ):
+                            results.append(candidate)
                 elif hit.source == "memory":
-                    results.append(
-                        {
-                            "id": hit.ref,
-                            "fact": hit.snippet or hit.title,
-                            "source": "MEMORY.md",
-                        }
-                    )
+                    text = hit.snippet or hit.title
+                    if not query_tokens or any(t in text.lower() for t in query_tokens):
+                        results.append(
+                            {
+                                "id": hit.ref,
+                                "fact": text,
+                                "source": "MEMORY.md",
+                            }
+                        )
                 elif hit.source == "note":
-                    results.append(
-                        {
-                            "id": f"note:{hit.ref}",
-                            "fact": f"[{hit.title}] {hit.snippet}" if hit.snippet else hit.title,
-                            "source": "note",
-                        }
-                    )
+                    text = f"[{hit.title}] {hit.snippet}" if hit.snippet else hit.title
+                    if not query_tokens or any(t in text.lower() for t in query_tokens):
+                        results.append(
+                            {
+                                "id": f"note:{hit.ref}",
+                                "fact": text,
+                                "source": "note",
+                            }
+                        )
         except (MemoryRecallError, OSError):
             results = []
         if results:
