@@ -43,6 +43,7 @@ from max_core.harness import (
     HarnessReport,
     MaxHarness,
 )
+from max_core.home_control import home_auto_approved
 from max_core.jobs import JobRunner, JobStore, job_tools
 from max_core.local_config import load_dotenv_into_mapping
 from max_core.magnitude import PROVIDER_ID as MAGNITUDE_PROVIDER
@@ -145,6 +146,7 @@ class SessionOptions:
     comms_env: Mapping[str, str] | None = None  # MAX_EMAIL_*, MAX_WHATSAPP_*, MAX_EXOTEL_*
     archive_sessions: bool = False
     tv_env: Mapping[str, str] | None = None
+    home_env: Mapping[str, str] | None = None
     owner_title: str = "boss"  # MAX_OWNER_TITLE: how MAX addresses the owner
     auto_memory: bool = True  # MAX_AUTO_MEMORY: learn lasting facts from conversation
     journal_device: str | None = None  # MAX_JOURNAL: device name for the journal, or off
@@ -169,6 +171,7 @@ class SessionOptions:
             },
             archive_sessions=_yes(env, "MAX_ARCHIVE_SESSIONS"),
             tv_env={k: v for k, v in env.items() if k.startswith("MAX_TV_")},
+            home_env={k: v for k, v in env.items() if k.startswith("MAX_HOME_")},
             owner_title=_owner_title(env),
             auto_memory=auto_memory_enabled(env),
             journal_device=(
@@ -300,6 +303,11 @@ class AssistantSession:
                 vision="vision" in settings.spec.capabilities,
                 tv_env=(
                     options.tv_env
+                    if settings.spec.inference_destination == InferenceDestination.VERIFIED_LOCAL
+                    else None
+                ),
+                home_env=(
+                    options.home_env
                     if settings.spec.inference_destination == InferenceDestination.VERIFIED_LOCAL
                     else None
                 ),
@@ -948,12 +956,23 @@ class AssistantSession:
             if self.settings.spec.inference_destination == InferenceDestination.VERIFIED_LOCAL
             else {}
         )
-        if not self.options.pc_control and not tv_auto_approved("tv.press", tv_env):
+        home_env = (
+            self.options.home_env or {}
+            if self.settings.spec.inference_destination == InferenceDestination.VERIFIED_LOCAL
+            else {}
+        )
+        if (
+            not self.options.pc_control
+            and not tv_auto_approved("tv.press", tv_env)
+            and not home_auto_approved("home.turn_on", home_env)
+        ):
             return approve
 
         def decide(name: str, arguments: dict[str, Any]) -> bool:
-            if (self.options.pc_control and name in AUTO_APPROVED) or tv_auto_approved(
-                name, tv_env
+            if (
+                (self.options.pc_control and name in AUTO_APPROVED)
+                or tv_auto_approved(name, tv_env)
+                or home_auto_approved(name, home_env)
             ):
                 return True
             return approve is not None and approve(name, arguments) is True

@@ -647,6 +647,7 @@ def assistant_registry(
     files_root: Path | None = None,
     vision: bool = False,
     tv_env: Mapping[str, str] | None = None,
+    home_env: Mapping[str, str] | None = None,
 ) -> ToolRegistry:
     """Built-ins + assistant tools.
 
@@ -855,6 +856,12 @@ def assistant_registry(
         tv = make_tv(tv_env)
         if tv is not None:
             tools.extend(tv_tools(tv))
+    if host_tools and not cloud and home_env:
+        from max_core.home_control import home_tools, make_home
+
+        home = make_home(home_env)
+        if home is not None:
+            tools.extend(home_tools(home))
     for tool in tools:
         registry.register(tool)
     return registry
