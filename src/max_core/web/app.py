@@ -1141,7 +1141,12 @@ def create_app(
         finished = (
             sess.finished_tasks() if sess is not None and hasattr(sess, "finished_tasks") else []
         )
-        return {"due": [item["text"] for item in items], "done": finished}
+        nudges = sess.suggestions() if sess is not None and hasattr(sess, "suggestions") else []
+        return {
+            "due": [item["text"] for item in items],
+            "done": finished,
+            "nudges": nudges,
+        }
 
     brief_lock = threading.Lock()
 
