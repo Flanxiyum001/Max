@@ -19,6 +19,9 @@ def is_resume_request(text: str) -> bool:
     }
 
 
+MAX_SPEECH_CHARS = 6000
+
+
 class SpeechCursor:
     """Replay the interrupted sentence, never a completed sentence."""
 
@@ -29,7 +32,7 @@ class SpeechCursor:
     def begin(self, text: str) -> None:
         self._chunks = [
             sentence.strip()
-            for sentence in re.split(r"(?<=[.!?])\s+", text[:1500].strip())
+            for sentence in re.split(r"(?<=[.!?])\s+", text[:MAX_SPEECH_CHARS].strip())
             if sentence.strip()
         ]
         self._index = 0
