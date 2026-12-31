@@ -22,10 +22,12 @@ never overwrites the repo.
 from __future__ import annotations
 
 import base64
+import contextlib
 import fnmatch
 import hashlib
 import json
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -46,6 +48,9 @@ PATTERNS = (
     "jobs.sqlite3",
     "comms.sqlite3",
     "evolution.sqlite3",
+    "routines.sqlite3",
+    "sessions.sqlite3",
+    "MEMORY.md",
     "profile.json",
     "tasks.json",
     "brief-last.txt",
@@ -241,6 +246,14 @@ class MemoryRepoSync:
         return 1
 
     # upload ------------------------------------------------------------------
+    @staticmethod
+    def _wal_checkpoint(path: Path) -> None:
+        try:
+            with contextlib.closing(sqlite3.connect(path, timeout=2.0)) as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
+
     def push(self) -> int:
         """Upload every state file that changed since the last sync."""
         if not self.ready or not self._pulled:
@@ -248,6 +261,8 @@ class MemoryRepoSync:
         uploaded = 0
         with self._lock, self._http() as client:
             for path in self._local_files():
+                if path.suffix == ".sqlite3":
+                    self._wal_checkpoint(path)
                 try:
                     data = path.read_bytes()
                 except OSError:

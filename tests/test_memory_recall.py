@@ -330,3 +330,25 @@ def test_assistant_session_hybrid_recall_injects_notes_and_memory_md(
         assert "database migrations" in joined
     finally:
         session.close()
+
+
+def test_memory_recall_index_syncs_memory_json(storage: tuple) -> None:
+    import json
+
+    _store, tmp_path, notes, index_path = storage
+    mem_json = tmp_path / "memory.json"
+    mem_json.write_text(
+        json.dumps([{"id": "fact1234", "fact": "Owner prefers jasmine green tea."}]),
+        encoding="utf-8",
+    )
+    index = MemoryRecallIndex(index_path)
+    assert index.sync(notes, (), None, mem_json) is True
+    assert index.sync(notes, (), None, mem_json) is False
+    hits = index.search("jasmine tea", limit=3)
+    assert any(hit.source == "fact" and hit.ref == "fact1234" for hit in hits)
+
+    registry = _registry(storage)
+    tool_res = registry.execute("memory.search", {"query": "jasmine tea"})
+    assert any(
+        item["source"] == "fact" and item["ref"] == "fact1234" for item in tool_res["results"]
+    )

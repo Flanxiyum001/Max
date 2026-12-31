@@ -231,6 +231,38 @@ def test_hosted_session_has_no_host_tools(tmp_path: Path) -> None:
         session.close()
 
 
+def test_hosted_session_preserves_journal_archive_and_owner_title(tmp_path: Path) -> None:
+    from max_core.web.app import _default_session
+
+    env = {
+        "MAX_TRIAL_DESTINATION": "cloud",
+        "MAX_TRIAL_CLOUD_ALLOWED": "yes",
+        "MAX_TRIAL_ENDPOINT": "https://api.example.test/v1/chat/completions",
+        "MAX_TRIAL_MODEL": "free-model",
+        "MAX_TRIAL_CONTEXT_TOKENS": "8192",
+        "MAX_TRIAL_API_KEY": "k",
+        "MAX_TRIAL_MAX_COST_USD": "0",
+        "MAX_TRIAL_INPUT_USD_PER_MILLION": "0",
+        "MAX_TRIAL_OUTPUT_USD_PER_MILLION": "0",
+        "MAX_ENABLE_SHELL": "yes",
+        "MAX_WORKSPACE_DIR": str(tmp_path),
+        "MAX_DATA_DIR": str(tmp_path),
+        "MAX_DEVICE_NAME": "web-orb",
+        "MAX_ARCHIVE_SESSIONS": "yes",
+        "MAX_OWNER_TITLE": "Captain",
+    }
+    session = _default_session(env)
+    try:
+        assert session.options.workspace is None
+        assert session.options.enable_shell is False
+        assert session.options.host_tools is False
+        assert session.options.journal_device == "web-orb"
+        assert session.options.archive_sessions is True
+        assert session.options.owner_title == "Captain"
+    finally:
+        session.close()
+
+
 # --- speech-to-text ------------------------------------------------------------------
 
 

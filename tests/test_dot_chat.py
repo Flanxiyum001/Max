@@ -89,3 +89,27 @@ def test_inflight_reply_cannot_restore_cleared_history(tmp_path: Path) -> None:
 
     assert not DotConversation(make_after_clear, path).send("Old turn").saved
     assert other.transcript() == ()
+
+
+def test_dot_conversation_injects_read_only_memory_and_profile_without_tools(
+    tmp_path: Path,
+) -> None:
+    from max_core.assistant_tools import AssistantStore
+    from max_core.profile import OwnerProfile
+
+    AssistantStore(tmp_path).remember("Owner drinks oolong tea")
+    OwnerProfile(tmp_path).update("name", "set", "Aarav")
+
+    queries: list[dict[str, Any]] = []
+    make = _factory(tmp_path, queries)
+    dot = DotConversation(make, tmp_path / "dot.sqlite3", data_dir=tmp_path)
+    reply = dot.send("What tea do I drink?")
+    assert reply.saved and reply.result.ok
+    assert not queries[-1].get("tools")
+    system_text = "\n".join(m["content"] for m in queries[-1]["messages"] if m["role"] == "system")
+    assert "Aarav" in system_text
+    assert "Owner drinks oolong tea" in system_text
+    non_system = [
+        (m["role"], m["content"]) for m in queries[-1]["messages"] if m["role"] != "system"
+    ]
+    assert non_system == [("user", "What tea do I drink?")]

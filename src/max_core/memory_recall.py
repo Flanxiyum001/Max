@@ -13,6 +13,7 @@ facts automatically or grants any permission.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -229,9 +230,10 @@ class MemoryRecallIndex:
         notes_dir: Path | None,
         tasks: Sequence[tuple[str, str]],
         memory_path: Path | None,
+        memory_json_path: Path | None = None,
     ) -> bool:
         """Rebuild from bounded sources when any content changed; returns True if rebuilt."""
-        documents = self._collect(notes_dir, tasks, memory_path)
+        documents = self._collect(notes_dir, tasks, memory_path, memory_json_path)
         fingerprint = hashlib.sha256(
             "\n".join(f"{source}|{ref}|{body}" for source, ref, _title, body in documents).encode(
                 "utf-8"
@@ -296,6 +298,7 @@ class MemoryRecallIndex:
         notes_dir: Path | None,
         tasks: Sequence[tuple[str, str]],
         memory_path: Path | None,
+        memory_json_path: Path | None = None,
     ) -> list[tuple[str, str, str, str]]:
         documents: list[tuple[str, str, str, str]] = []
         if isinstance(notes_dir, Path) and notes_dir.is_dir():
@@ -312,6 +315,23 @@ class MemoryRecallIndex:
         if isinstance(memory_path, Path):
             for index, entry in enumerate(read_memory_entries(memory_path), start=1):
                 documents.append(("memory", f"line-{index}", entry[:60], entry))
+        if isinstance(memory_json_path, Path):
+            try:
+                raw_json = json.loads(memory_json_path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, OSError, ValueError):
+                raw_json = []
+            if isinstance(raw_json, list):
+                for item in raw_json[:2_000]:
+                    if not isinstance(item, dict):
+                        continue
+                    item_id = item.get("id")
+                    fact = item.get("fact")
+                    if not isinstance(item_id, str) or not item_id or not isinstance(fact, str):
+                        continue
+                    clean = " ".join(_UNSAFE_CONTROLS.sub("", fact).split())[:500]
+                    if not clean:
+                        continue
+                    documents.append(("fact", item_id[:16], clean[:60], clean))
         return documents
 
     def search(self, query: object, limit: int = 8) -> list[MemoryHit]:

@@ -534,7 +534,8 @@ class MaxWindow(QMainWindow):
             )
 
         self._dot = DotConversation(
-            lambda: AssistantChatService(self._config, transport=resolved_transport)
+            lambda: AssistantChatService(self._config, transport=resolved_transport),
+            data_dir=self._config.notes_dir.parent,
         )
         self._dot_busy = False
         self._dot_call_active = False

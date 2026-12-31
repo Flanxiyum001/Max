@@ -111,15 +111,69 @@ class AssistantStore:
         raise ToolError("not_found")
 
     def recall(self, query: str = "", limit: int = 20) -> list[dict[str, Any]]:
-        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+        if limit <= 0:
+            return []
         with self._lock:
             items = self._load("memory")
+        normalized = " ".join(query.split())
+        if not normalized:
+            return items[-limit:]
+        by_id = {str(item["id"]): item for item in items if isinstance(item.get("id"), str)}
+        from max_core.memory_recall import MemoryRecallError, MemoryRecallIndex
+
+        notes_dir = self.dir / "notes"
+        memory_md = self.dir / "MEMORY.md"
+        memory_json = self._path("memory")
+        results: list[dict[str, Any]] = []
+        try:
+            index = MemoryRecallIndex(self.dir / "max-memory-index.sqlite3")
+            index.sync(
+                notes_dir if notes_dir.is_dir() else None,
+                (),
+                memory_md if memory_md.is_file() else None,
+                memory_json if memory_json.is_file() else None,
+            )
+            hits = index.search(normalized[:300], limit=min(max(1, limit), 8))
+            query_tokens = [w for w in re.findall(r"[a-z0-9]+", normalized.lower()) if len(w) >= 2]
+            for hit in hits:
+                if hit.source == "fact":
+                    if hit.ref in by_id:
+                        candidate = by_id[hit.ref]
+                        if not query_tokens or any(
+                            t in candidate.get("fact", "").lower() for t in query_tokens
+                        ):
+                            results.append(candidate)
+                elif hit.source == "memory":
+                    text = hit.snippet or hit.title
+                    if not query_tokens or any(t in text.lower() for t in query_tokens):
+                        results.append(
+                            {
+                                "id": hit.ref,
+                                "fact": text,
+                                "source": "MEMORY.md",
+                            }
+                        )
+                elif hit.source == "note":
+                    text = f"[{hit.title}] {hit.snippet}" if hit.snippet else hit.title
+                    if not query_tokens or any(t in text.lower() for t in query_tokens):
+                        results.append(
+                            {
+                                "id": f"note:{hit.ref}",
+                                "fact": text,
+                                "source": "note",
+                            }
+                        )
+        except (MemoryRecallError, OSError):
+            results = []
+        if results:
+            return results[:limit]
+        words = [w for w in re.findall(r"\w+", normalized.lower()) if len(w) > 2]
         if words:
             scored = [
                 (sum(w in item.get("fact", "").lower() for w in words), item) for item in items
             ]
-            items = [item for score, item in sorted(scored, key=lambda s: -s[0]) if score]
-        return items[-limit:] if not words else items[:limit]
+            return [item for score, item in sorted(scored, key=lambda s: -s[0]) if score][:limit]
+        return []
 
     def forget(self, item_id: str) -> str:
         with self._lock:
